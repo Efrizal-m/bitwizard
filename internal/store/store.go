@@ -585,6 +585,14 @@ func (s *Store) AddAudit(ctx context.Context, e AuditEvent) error {
 	return err
 }
 
+// PruneAudit keeps only the newest keep events, so failed logins from the network
+// cannot grow the database without bound.
+func (s *Store) PruneAudit(ctx context.Context, keep int) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM audit_events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM audit_events) - ?`, keep)
+	return err
+}
+
 // ListAudit returns the most recent events for an account, newest first.
 func (s *Store) ListAudit(ctx context.Context, userID string, limit int) ([]AuditEvent, error) {
 	rows, err := s.db.QueryContext(ctx,

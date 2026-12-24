@@ -130,5 +130,8 @@ make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
   data sebelum dihapus.
 - Klien belum mengingat parameter KDF dari login sebelumnya. Penurunan parameter oleh server
   dibatasi oleh batas bawah di atas, tetapi belum dideteksi sebagai perubahan.
+- Server yang diretas tidak bisa membaca atau memalsukan item, tetapi bisa menyembunyikan item
+  atau menyajikan kembali versi lama sebuah item yang ciphertext-nya masih sah. Klien belum
+  mendeteksi hal itu.
 - Kerahasiaan bergantung pada kekuatan master password. Format ini tidak melindungi password yang
   lemah dari tebakan offline setelah database bocor.

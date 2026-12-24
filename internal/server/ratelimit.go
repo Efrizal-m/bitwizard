@@ -56,6 +56,15 @@ func (l *limiter) fail(key string) {
 	now := l.now()
 	if len(l.entries) > sweepAbove {
 		l.sweepLocked(now)
+		if len(l.entries) > sweepAbove {
+			// A flood of distinct keys must not grow the table without bound. Forgetting
+			// the keys that are not locked out only resets their short failure window.
+			for k, e := range l.entries {
+				if !now.Before(e.lockedUntil) {
+					delete(l.entries, k)
+				}
+			}
+		}
 	}
 	e := l.entries[key]
 	if e == nil {

@@ -32,6 +32,7 @@ const (
 	sessionTTL     = 30 * 24 * time.Hour // sliding: extended while the session is used
 	touchInterval  = time.Minute
 	trashRetention = 30 * 24 * time.Hour
+	maxAuditEvents = 10000
 
 	metaServerSecret = "server_secret"
 	metaSetupToken   = "setup_token_hash"
@@ -143,6 +144,9 @@ func (s *Server) Maintain(ctx context.Context) {
 		s.log.Error("maintenance: purge trash", "err", err)
 	} else if n > 0 {
 		s.log.Info("maintenance: purged trashed items", "count", n)
+	}
+	if err := s.st.PruneAudit(ctx, maxAuditEvents); err != nil {
+		s.log.Error("maintenance: prune audit log", "err", err)
 	}
 	s.limiter.sweep()
 }

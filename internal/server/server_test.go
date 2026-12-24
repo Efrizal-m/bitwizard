@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,23 @@ func TestLimiterBacksOffAndForgets(t *testing.T) {
 	l.sweep()
 	if len(l.entries) != 0 {
 		t.Fatalf("sweep left %d stale entries", len(l.entries))
+	}
+}
+
+func TestLimiterStaysBoundedUnderAFloodOfKeys(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := newLimiter(func() time.Time { return now })
+	for i := 0; i < maxFailures; i++ {
+		l.fail("attacker")
+	}
+	for i := 0; i < 3*sweepAbove; i++ {
+		l.fail("key-" + strconv.Itoa(i))
+	}
+	if len(l.entries) > sweepAbove+1 {
+		t.Fatalf("limiter holds %d entries", len(l.entries))
+	}
+	if l.retryAfter("attacker") == 0 {
+		t.Fatal("a locked-out key was forgotten during the flood")
 	}
 }
 

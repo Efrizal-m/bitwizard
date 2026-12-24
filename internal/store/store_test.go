@@ -253,4 +253,11 @@ func TestAudit(t *testing.T) {
 	if err != nil || len(ev) != 2 || ev[0].Type != "password_changed" || ev[1].Type != "login_success" {
 		t.Fatalf("ListAudit = %+v, %v", ev, err)
 	}
+	// Pruning keeps the newest events only: of the four rows, the last two survive.
+	if err := s.PruneAudit(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := s.ListAudit(ctx, u.ID, 10); len(left) != 1 || left[0].Type != "password_changed" {
+		t.Fatalf("after pruning: %+v", left)
+	}
 }
