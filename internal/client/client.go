@@ -155,7 +155,9 @@ func (a *API) Audit(ctx context.Context, limit int) ([]api.AuditEvent, error) {
 // Nothing in it can decrypt the vault without the master password. The session token
 // does grant API access, so the file is written with owner-only permissions.
 type State struct {
-	Server          string                `json:"server"`
+	Server string `json:"server"`
+	// Insecure records that the user accepted plain http to a non-loopback server.
+	Insecure        bool                  `json:"insecure,omitempty"`
 	Email           string                `json:"email"`
 	UserID          string                `json:"user_id"`
 	SessionToken    string                `json:"session_token"`
