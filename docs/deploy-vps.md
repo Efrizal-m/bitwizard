@@ -1,0 +1,108 @@
+# Tes dan deploy ke VPS
+
+Workflow **VPS test** (`.github/workflows/vps.yml`) membangun binary, menyalinnya ke VPS lewat SSH,
+lalu menjalankan smoke test di sana. Dengan opsi `deploy`, workflow juga memasang atau memperbarui
+service-nya.
+
+Repo ini publik. Jangan menulis alamat VPS, password, atau key di file mana pun dalam repo. Semuanya
+disimpan sebagai secret GitHub.
+
+## Persiapan satu kali
+
+1. Buat SSH key khusus untuk deploy di komputer sendiri. Jangan memakai key pribadi.
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C "bitwizard-deploy" -f ./bitwizard_deploy
+   ```
+
+2. Pasang public key-nya di VPS. Perintah ini meminta password VPS satu kali, di terminal sendiri.
+
+   ```sh
+   ssh-copy-id -i ./bitwizard_deploy.pub root@ALAMAT_VPS
+   ```
+
+3. Ambil host key VPS, supaya workflow hanya mau tersambung ke server yang benar.
+
+   ```sh
+   ssh-keyscan -t ed25519 ALAMAT_VPS
+   ```
+
+4. Tambahkan secret di GitHub lewat Settings, Secrets and variables, Actions.
+
+   | Secret | Isi | Wajib |
+   |---|---|---|
+   | `VPS_HOST` | Alamat IP atau domain VPS | Ya |
+   | `VPS_SSH_KEY` | Seluruh isi file `bitwizard_deploy` (private key) | Ya |
+   | `VPS_KNOWN_HOSTS` | Keluaran `ssh-keyscan` dari langkah 3 | Disarankan |
+   | `VPS_USER` | User SSH, bila bukan `root` | Tidak |
+   | `VPS_PORT` | Port SSH, bila bukan 22 | Tidak |
+
+   Dengan GitHub CLI:
+
+   ```sh
+   gh secret set VPS_HOST --body "ALAMAT_VPS"
+   gh secret set VPS_SSH_KEY < ./bitwizard_deploy
+   ssh-keyscan -t ed25519 ALAMAT_VPS | gh secret set VPS_KNOWN_HOSTS
+   ```
+
+5. Hapus file `bitwizard_deploy` dari komputer setelah tersimpan sebagai secret.
+
+Setelah key terpasang, login root dengan password sebaiknya dimatikan di VPS
+(`PasswordAuthentication no` di `/etc/ssh/sshd_config`), dan password root tidak perlu dibagikan
+ke siapa pun.
+
+## Menjalankan
+
+Workflow manual baru muncul di tab Actions setelah file workflow-nya ada di branch `main`.
+Sesudah itu:
+
+- Lewat web: Actions, VPS test, Run workflow, lalu pilih branch yang mau dites.
+- Lewat CLI: `gh workflow run vps.yml --ref NAMA_BRANCH -f deploy=false`
+
+Secret tidak diberikan kepada pull request dari fork, dan workflow ini hanya bisa dijalankan oleh
+orang yang punya akses tulis ke repo.
+
+## Yang dilakukan workflow
+
+Smoke test (`deploy/smoke.sh`) selalu berjalan:
+
+- menyalakan server sementara di `127.0.0.1:18999` dengan direktori data sementara,
+- membuat akun, login sebagai dua perangkat, menambah, mengubah, membuang, dan memulihkan item,
+- memastikan password yang salah ditolak dan salinan lokal tetap terbaca saat server mati,
+- memastikan tidak ada plaintext di file database maupun log server,
+- lalu menghapus semuanya.
+
+Tes ini tidak menyentuh data service yang sebenarnya, jadi aman dijalankan di VPS yang sudah dipakai.
+
+Dengan `deploy` dicentang, `deploy/install.sh` kemudian:
+
+- membuat user sistem `bitwizard` tanpa shell,
+- memasang `bitwizardd` dan `bwz` ke `/usr/local/bin`,
+- memasang unit systemd `bitwizard` dengan pembatasan hak akses,
+- menyalin database lama ke `/var/lib/bitwizard/backups` sebelum memperbarui,
+- menyalakan service di `127.0.0.1:8222` dengan data di `/var/lib/bitwizard`.
+
+Pengaturan tambahan bisa ditaruh di `/etc/bitwizard/bitwizard.env`, misalnya
+`BITWIZARD_TRUST_PROXY=1` bila service berada di belakang reverse proxy.
+
+## Membuat akun dan memakainya dari laptop
+
+Service hanya mendengarkan di `127.0.0.1`, jadi tidak terbuka ke internet. Sampai VPN atau TLS
+disiapkan di tahap M3, cara memakainya dari laptop adalah lewat terowongan SSH:
+
+```sh
+ssh -N -L 8222:127.0.0.1:8222 root@ALAMAT_VPS
+```
+
+Biarkan perintah itu berjalan, lalu di terminal lain:
+
+```sh
+# Token setup dibaca dari VPS dan ditempel saat diminta.
+ssh root@ALAMAT_VPS cat /var/lib/bitwizard/setup-token
+
+bwz setup --server http://127.0.0.1:8222 --email kamu@example.com
+bwz login --server http://127.0.0.1:8222 --email kamu@example.com
+```
+
+Token setup hanya berlaku satu kali. Setelah akun dibuat, file token dihapus dan pendaftaran
+tertutup.
