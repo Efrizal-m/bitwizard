@@ -1,0 +1,256 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+)
+
+var ctx = context.Background()
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func addUser(t *testing.T, s *Store) User {
+	t.Helper()
+	u := User{ID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(),
+		AuthHash: []byte("auth-hash"), WrappedVaultKey: []byte("wrapped"), CreatedAt: 1000}
+	if err := s.CreateFirstUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestOpenIsIdempotentAndRejectsNewerSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "odd name ?#%.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMeta(ctx, "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if v, err := s.GetMeta(ctx, "k"); err != nil || string(v) != "v" {
+		t.Fatalf("meta after reopen = %q, %v", v, err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 999`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(path); err == nil {
+		t.Fatal("opened a database with a newer schema version")
+	}
+}
+
+func TestMeta(t *testing.T) {
+	s := open(t)
+	if _, err := s.GetMeta(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	s.SetMeta(ctx, "a", []byte{1})
+	s.SetMeta(ctx, "a", []byte{2})
+	if v, _ := s.GetMeta(ctx, "a"); !bytes.Equal(v, []byte{2}) {
+		t.Fatalf("value = %v", v)
+	}
+	s.DeleteMeta(ctx, "a")
+	if _, err := s.GetMeta(ctx, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after delete: %v", err)
+	}
+}
+
+func TestOnlyOneAccount(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	other := u
+	other.ID, other.Email = vaultcrypto.NewID(), "lain@example.com"
+	if err := s.CreateFirstUser(ctx, other); !errors.Is(err, ErrInitialized) {
+		t.Fatalf("second account: err = %v, want ErrInitialized", err)
+	}
+	got, err := s.UserByEmail(ctx, u.Email)
+	if err != nil || got.ID != u.ID || got.KDF.MemKiB != u.KDF.MemKiB || !bytes.Equal(got.KDF.Salt, u.KDF.Salt) {
+		t.Fatalf("UserByEmail = %+v, %v", got, err)
+	}
+	if _, err := s.UserByEmail(ctx, "lain@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown email: %v", err)
+	}
+}
+
+func TestItemRevisions(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	a, b := vaultcrypto.NewID(), vaultcrypto.NewID()
+
+	ia, err := s.CreateItem(ctx, u.ID, a, []byte("a1"), 10)
+	if err != nil || ia.Rev != 1 {
+		t.Fatalf("create a: %+v, %v", ia, err)
+	}
+	ib, _ := s.CreateItem(ctx, u.ID, b, []byte("b1"), 11)
+	if ib.Rev != 2 {
+		t.Fatalf("second item rev = %d, want 2", ib.Rev)
+	}
+	if _, err := s.CreateItem(ctx, u.ID, a, []byte("dup"), 12); !errors.Is(err, ErrExists) {
+		t.Fatalf("duplicate ID: %v", err)
+	}
+
+	// A stale revision is refused and the current item comes back for the caller to merge.
+	ia2, err := s.UpdateItem(ctx, u.ID, a, []byte("a2"), ia.Rev, 20)
+	if err != nil || ia2.Rev != 3 || ia2.UpdatedAt != 20 || ia2.CreatedAt != 10 {
+		t.Fatalf("update: %+v, %v", ia2, err)
+	}
+	cur, err := s.UpdateItem(ctx, u.ID, a, []byte("stale"), ia.Rev, 21)
+	if !errors.Is(err, ErrConflict) || cur == nil || cur.Rev != 3 || string(cur.Blob) != "a2" {
+		t.Fatalf("stale update: %+v, %v", cur, err)
+	}
+	if _, err := s.UpdateItem(ctx, u.ID, vaultcrypto.NewID(), []byte("x"), 1, 22); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update of unknown item: %v", err)
+	}
+
+	// Trash, then edits are refused until restored. Repeating a trash is a no-op.
+	tr, err := s.TrashItem(ctx, u.ID, a, 3, 30)
+	if err != nil || tr.Rev != 4 || tr.DeletedAt == nil || *tr.DeletedAt != 30 {
+		t.Fatalf("trash: %+v, %v", tr, err)
+	}
+	if again, err := s.TrashItem(ctx, u.ID, a, 4, 31); err != nil || again.Rev != 4 {
+		t.Fatalf("second trash: %+v, %v", again, err)
+	}
+	if _, err := s.UpdateItem(ctx, u.ID, a, []byte("x"), 4, 32); !errors.Is(err, ErrTrashed) {
+		t.Fatalf("update in trash: %v", err)
+	}
+	re, err := s.RestoreItem(ctx, u.ID, a, 4, 33)
+	if err != nil || re.Rev != 5 || re.DeletedAt != nil {
+		t.Fatalf("restore: %+v, %v", re, err)
+	}
+
+	// Purge leaves a tombstone without ciphertext.
+	pu, err := s.PurgeItem(ctx, u.ID, b, 2, 40)
+	if err != nil || pu.Rev != 6 || pu.Blob != nil || pu.PurgedAt == nil {
+		t.Fatalf("purge: %+v, %v", pu, err)
+	}
+	if _, err := s.UpdateItem(ctx, u.ID, b, []byte("x"), 6, 41); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update of purged item: %v", err)
+	}
+
+	all, latest, err := s.ItemsSince(ctx, u.ID, 0)
+	if err != nil || latest != 6 || len(all) != 2 || all[0].ID != a || all[1].ID != b || all[1].PurgedAt == nil {
+		t.Fatalf("ItemsSince(0) = %+v, latest %d, %v", all, latest, err)
+	}
+	if delta, _, _ := s.ItemsSince(ctx, u.ID, 5); len(delta) != 1 || delta[0].ID != b {
+		t.Fatalf("ItemsSince(5) = %+v", delta)
+	}
+	if none, latest, _ := s.ItemsSince(ctx, u.ID, 6); len(none) != 0 || latest != 6 {
+		t.Fatalf("ItemsSince(latest) = %+v, %d", none, latest)
+	}
+}
+
+func TestPurgeTrashedBefore(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	old, recent, kept := vaultcrypto.NewID(), vaultcrypto.NewID(), vaultcrypto.NewID()
+	s.CreateItem(ctx, u.ID, old, []byte("old"), 1)
+	s.CreateItem(ctx, u.ID, recent, []byte("recent"), 2)
+	s.CreateItem(ctx, u.ID, kept, []byte("kept"), 3)
+	s.TrashItem(ctx, u.ID, old, 1, 100)
+	s.TrashItem(ctx, u.ID, recent, 2, 900)
+
+	n, err := s.PurgeTrashedBefore(ctx, 500, 1000)
+	if err != nil || n != 1 {
+		t.Fatalf("purged %d, %v; want 1", n, err)
+	}
+	items, _, _ := s.ItemsSince(ctx, u.ID, 0)
+	state := map[string]Item{}
+	for _, it := range items {
+		state[it.ID] = it
+	}
+	if state[old].PurgedAt == nil || state[old].Blob != nil {
+		t.Errorf("old trashed item not purged: %+v", state[old])
+	}
+	if state[recent].PurgedAt != nil || string(state[recent].Blob) != "recent" {
+		t.Errorf("recently trashed item purged: %+v", state[recent])
+	}
+	if state[kept].DeletedAt != nil || string(state[kept].Blob) != "kept" {
+		t.Errorf("live item touched: %+v", state[kept])
+	}
+	if n, _ := s.PurgeTrashedBefore(ctx, 500, 1001); n != 0 {
+		t.Errorf("second run purged %d", n)
+	}
+}
+
+func TestSessionsAndCredentialChange(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	mk := func(id string, expires int64) Session {
+		x := Session{ID: id, UserID: u.ID, TokenHash: []byte("hash-" + id), DeviceName: id,
+			CreatedAt: 1, LastSeenAt: 1, ExpiresAt: expires, IP: "127.0.0.1", UserAgent: "test"}
+		if err := s.CreateSession(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	a, b, expired := mk("a", 1000), mk("b", 1000), mk("old", 50)
+
+	if got, err := s.SessionByTokenHash(ctx, a.TokenHash, 100); err != nil || got.ID != "a" {
+		t.Fatalf("lookup: %+v, %v", got, err)
+	}
+	if _, err := s.SessionByTokenHash(ctx, expired.TokenHash, 100); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired session returned: %v", err)
+	}
+	if list, _ := s.ListSessions(ctx, u.ID, 100); len(list) != 2 {
+		t.Fatalf("listed %d sessions, want 2", len(list))
+	}
+	s.TouchSession(ctx, "a", 200, 2000)
+	if got, _ := s.SessionByTokenHash(ctx, a.TokenHash, 1500); got == nil || got.LastSeenAt != 200 {
+		t.Fatalf("touch did not extend session: %+v", got)
+	}
+
+	// Changing credentials keeps the caller's session and drops the rest.
+	kdf := vaultcrypto.NewKDFParams()
+	if err := s.UpdateCredentials(ctx, u.ID, kdf, []byte("new-hash"), []byte("new-wrapped"), 300, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SessionByTokenHash(ctx, b.TokenHash, 100); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other session survived a credential change: %v", err)
+	}
+	got, _ := s.UserByID(ctx, u.ID)
+	if string(got.AuthHash) != "new-hash" || string(got.WrappedVaultKey) != "new-wrapped" || !bytes.Equal(got.KDF.Salt, kdf.Salt) || got.UpdatedAt != 300 {
+		t.Fatalf("credentials not replaced: %+v", got)
+	}
+
+	if ok, _ := s.DeleteSession(ctx, u.ID, "a"); !ok {
+		t.Fatal("DeleteSession reported nothing deleted")
+	}
+	if ok, _ := s.DeleteSession(ctx, u.ID, "a"); ok {
+		t.Fatal("DeleteSession deleted twice")
+	}
+}
+
+func TestAudit(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	for i, typ := range []string{"login_failed", "login_success", "password_changed"} {
+		if err := s.AddAudit(ctx, AuditEvent{UserID: u.ID, Type: typ, At: int64(i), IP: "::1", UserAgent: "t"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.AddAudit(ctx, AuditEvent{UserID: "", Type: "login_failed", At: 9, IP: "::1", UserAgent: "t", Detail: "unknown account"})
+	ev, err := s.ListAudit(ctx, u.ID, 2)
+	if err != nil || len(ev) != 2 || ev[0].Type != "password_changed" || ev[1].Type != "login_success" {
+		t.Fatalf("ListAudit = %+v, %v", ev, err)
+	}
+}
