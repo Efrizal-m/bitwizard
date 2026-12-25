@@ -34,6 +34,7 @@ export function onNewVersion(tell) {
 /** Has the browser keep the page itself, and resolves once it opens without the server. */
 export async function keepPage() {
   const registration = await navigator.serviceWorker.register(scriptURL('offline'));
+  if (!registration.installing) registration.update().catch(() => {}); // browsers look only now and then
   const worker = registration.installing ?? registration.waiting ?? registration.active;
   await new Promise((resolve, reject) => {
     const look = () => {
@@ -67,7 +68,7 @@ export async function offlinePage(app) {
     const state = await app.call('copyState');
     app.stored = state.copy;
     app.showAlerts();
-    place.replaceChildren(...(state.copy?.missing ? leftOver(state.copy) : state.copy ? here(state) : offer(state)));
+    place.replaceChildren(...(!state.copy ? offer(state) : app.detached || state.copy.missing ? leftOver(state.copy) : here(state)));
   }
 
   const button = (label, working, action, look = 'solid') => h('button', {
@@ -140,14 +141,16 @@ export async function offlinePage(app) {
   /** A copy that has more than the server, because the server has lost something. */
   function leftOver(copy) {
     return [
-      h('p', { class: 'problem' }, `${copy.missing} item di salinan ini tidak ada di server, atau lebih baru daripada yang di sana.`),
-      h('p', {}, `Salinannya milik ${copy.email}, dari ${formatTime(copy.synced_at)}. Isinya tidak akan ditimpa selama belum kamu hapus.`),
+      copy.missing ? h('p', { class: 'problem' }, `${copy.missing} item di salinan ini tidak ada di server, atau lebih baru daripada yang di sana.`) : '',
+      h('p', {}, `Salinannya milik ${copy.email}, dari ${formatTime(copy.synced_at)}. Isinya tidak akan ditimpa selama ada yang tidak dimiliki server.`),
       h('p', {}, app.detached
-        ? 'Ekspor isinya ke file, lalu kembali ke server dan impor file itu di sana.'
+        ? 'Untuk memindahkannya ke server, ekspor isinya ke file, tekan Tutup di atas, lalu impor file itu ke vault di server.'
         : 'Untuk mengembalikannya, buka salinan ini, ekspor isinya ke file, lalu impor file itu ke vault di server.'),
       h('div', { class: 'actions' },
         app.detached ? h('a', { class: 'solid', href: '#/account/export' }, 'Ekspor') : button('Buka salinan', null, () => app.openCopy()),
-        button('Hapus salinan', null, () => drop(`${copy.missing} item yang hanya ada di salinan ini akan hilang.`), 'plain danger')),
+        button('Hapus salinan', null, () => drop(copy.missing
+          ? `${copy.missing} item yang hanya ada di salinan ini akan hilang.`
+          : 'Yang hanya ada di salinan ini dan tidak ada di server akan hilang.'), 'plain danger')),
     ];
   }
 

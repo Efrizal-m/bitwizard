@@ -180,7 +180,9 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .plate form { display: grid; gap: 1.125rem; }
 .plate .field label { font-size: 0.9375rem; color: var(--ink-soft); }
 .owner { font-weight: 600; overflow-wrap: anywhere; }
-.aside { display: flex; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--rule); padding-top: 0.75rem; font-size: 0.9375rem; color: var(--ink-soft); }
+.aside { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; border-top: 1px solid var(--rule); padding-top: 0.75rem; font-size: 0.9375rem; color: var(--ink-soft); }
+
+.aside .quiet { padding: 0; }
 
 /* ---- the open book ---- */
 

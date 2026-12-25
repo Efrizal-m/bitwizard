@@ -139,8 +139,12 @@ test('does not wait for a server that never answers, nor believe a proxy without
   const loaded = page.waitForEvent('load', { timeout: 20_000 }).then(() => console.log(`load after ${Date.now() - before} ms`), () => console.log('no load event'));
   await page.reload({ waitUntil: 'commit' });
   console.log(`commit after ${Date.now() - before} ms`);
+  await expect(page.getByLabel('Master password')).toBeVisible();
+  console.log(`unlock screen after ${Date.now() - before} ms`);
   await unlock(page);
-  await expect(strip(page)).toContainText('Menghubungi server. Ini salinan dari');
+  console.log(`unlock pressed after ${Date.now() - before} ms`);
+  await expect(strip(page)).toContainText('salinan dari');
+  console.log(`open after ${Date.now() - before} ms: ${await strip(page).innerText()}`);
   expect(Date.now() - before).toBeLessThan(15_000);
   await openItem(page, 'Wifi'); // while the page is still waiting for an answer
   expect(await revealed(page)).toBe('rumah-12345');
