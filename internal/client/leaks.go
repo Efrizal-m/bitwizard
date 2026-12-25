@@ -51,7 +51,7 @@ func (v *Vault) StartLeakCheck(n int) (*LeakCheck, error) {
 		return nil, err
 	}
 	var open []digest
-	for d := range h.items {
+	for _, d := range h.order {
 		if _, known := v.leaks[d]; !known {
 			open = append(open, d)
 		}

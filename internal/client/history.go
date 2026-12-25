@@ -18,8 +18,8 @@ type OldPassword struct {
 // maxHistory is how many former passwords an item keeps.
 const maxHistory = 5
 
-// trimHistory leaves out what is no former password and keeps the latest ones, each once.
-// past starts with the latest.
+// trimHistory keeps the latest of the passwords that an item has had, each once and
+// without the one that it has now. past starts with the latest.
 func trimHistory(past []OldPassword, current string) []OldPassword {
 	var out []OldPassword
 	for _, old := range past {

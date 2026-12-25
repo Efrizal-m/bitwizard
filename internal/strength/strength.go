@@ -40,9 +40,6 @@ const (
 	maxPIN = 6
 	// maxLength is how much of a long password is looked at.
 	maxLength = 64
-	// perPiece is how many times more there is to try with every further piece, as a power
-	// of ten. An attacker goes through what is simpler first.
-	perPiece = 3
 )
 
 // Weakness returns what makes a password easy to guess, or "" if it is good enough.
@@ -117,7 +114,7 @@ func search(runes []rune, personal []Words) (float64, Reason) {
 	total, count, orders := math.Inf(1), 0, 0.0
 	for k := 1; k <= n; k++ {
 		orders += math.Log10(float64(k))
-		if sum := addLogs(best[n][k]+orders, perPiece*float64(k-1)); sum < total {
+		if sum := best[n][k] + orders; sum < total {
 			total, count = sum, k
 		}
 	}
@@ -144,14 +141,6 @@ func floor(length int) float64 {
 		return 10
 	}
 	return 50
-}
-
-// addLogs returns log10(10^a + 10^b).
-func addLogs(a, b float64) float64 {
-	if a < b {
-		a, b = b, a
-	}
-	return a + math.Log10(1+math.Pow(10, b-a))
 }
 
 // Kinds of characters. A set of them is the sum.

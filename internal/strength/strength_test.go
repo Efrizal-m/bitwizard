@@ -31,10 +31,10 @@ func TestWeakness(t *testing.T) {
 		"17081945": Date, "17-08-1945": Date, "1945/8/17": Date, "25des1988": Date, "5121998": Date, "081387264519": Phone, "+6281387264519": Phone,
 
 		// Not enough of it, however random.
-		"xK9#q": Short, "qxzvkwpj": Short, "82746195": Short, "k": Short,
+		"xK9#q": Short, "xK9#qT2": Short, "qxzvkwpj": Short, "82746195": Short, "k": Short,
 
 		// Good ones.
-		"": "", "zP4#vNq8!sLw": "", "kJ8#mP2$": "", "gelas-langit-sepeda-kopi": "", "kuda benar baterai staples": "", "correcthorsebatterystaple": "",
+		"": "", "zP4#vNq8!sLw": "", "kJ8#mP2$": "", "x7k2m9qf": "", "merah-7-kuda": "", "gelas-langit-sepeda-kopi": "", "kuda benar baterai staples": "", "correcthorsebatterystaple": "",
 		"qzxjkwvbmfpd": "", "kata sandi yang ini panjang sekali": "", "пароль-длинный-очень": "", strings.Repeat("xK9#q-mT2", 400): "",
 
 		// A PIN is as long as it is allowed to be. Only the ones that are tried first are weak.

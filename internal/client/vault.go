@@ -463,11 +463,8 @@ func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, erro
 // refreshed, and ErrConflict is returned.
 func (v *Vault) Change(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
 	return v.rewrite(ctx, id, func(d *ItemData) {
-		before, past := d.Password, d.History
+		past := append([]OldPassword{{Password: d.Password, ReplacedAt: time.Now().UnixMilli()}}, d.History...)
 		change(d)
-		if d.Password != before {
-			past = append([]OldPassword{{Password: before, ReplacedAt: time.Now().UnixMilli()}}, past...)
-		}
 		d.History = trimHistory(past, d.Password)
 	})
 }

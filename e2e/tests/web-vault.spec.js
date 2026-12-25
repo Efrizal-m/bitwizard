@@ -195,7 +195,9 @@ test('keeps former passwords until they are wanted again, or not any more', asyn
   expect(await formerPasswords(page)).toEqual(['sandi-1', 'sandi-3']);
   await expect(page.locator('.past').getByRole('button', { name: 'Pakai lagi' })).toHaveCount(0);
   await expect(page.locator('.past').getByRole('button', { name: 'Hapus' })).toHaveCount(0);
+  await expect(page.locator('.remarks')).toBeHidden(); // a login that is not used any more needs no better password
   await page.getByRole('button', { name: 'Pulihkan' }).click();
+  await expect(page.locator('.remarks')).toBeVisible();
 
   await page.locator('.past summary').click();
   await page.getByRole('button', { name: 'Hapus semuanya' }).click();
@@ -274,6 +276,33 @@ test('finds passwords that are weak, reused or leaked', async ({ page, server })
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await unlock(page);
   await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+});
+
+test('stays usable while leaked passwords are looked up, and stops when nobody is watching', async ({ page, server }) => {
+  const service = await leakService(page, {});
+  await createAccount(page, server);
+  await openAccount(page, 'Impor');
+  const rows = Array.from({ length: 30 }, (_, i) => `Situs ${i},https://situs-${i}.example,budi,k7-Lm${i}xRb!9qT,`);
+  await page.getByLabel('File').setInputFiles({ name: 'sandi.csv', mimeType: 'text/csv', buffer: Buffer.from(['name,url,username,password,note', ...rows, ''].join('\n')) });
+  await page.getByRole('button', { name: 'Impor 30 item' }).click();
+  await page.getByRole('link', { name: 'Periksa kesehatan password' }).click();
+  await expect(page.getByText('Tidak ada masalah di 30 password yang tersimpan.')).toBeVisible();
+
+  let answer;
+  service.wait = new Promise((resolve) => { answer = resolve; });
+  await page.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(page.getByText('Memeriksa 0 dari 30 password')).toBeVisible();
+  await expect.poll(() => service.asked.length).toBe(8);
+  await openItem(page, 'Situs 7'); // although no answer has come yet
+  expect(await revealed(page)).toBe('k7-Lm7xRb!9qT');
+  answer();
+  await openAccount(page, 'Kesehatan password');
+  await expect(page.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+  expect(service.asked).toHaveLength(8);
+
+  await page.getByRole('button', { name: 'Periksa kebocoran' }).click(); // goes on with the rest
+  await expect(page.getByText('Tidak ada password-mu yang ditemukan di daftar kebocoran.')).toBeVisible();
+  expect(new Set(service.asked.map(({ url }) => url)).size).toBe(service.asked.length);
 });
 
 test('speaks up about a master password from before it was checked like this', async ({ page, server }) => {

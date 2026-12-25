@@ -101,6 +101,7 @@ func TestHealthFindsReusedPasswords(t *testing.T) {
 		// One site under several addresses, or one item for several sites.
 		login("Email", "c", "https://mail.contoh.co.id/masuk"), login("Kantor", "c", "https://contoh.co.id"),
 		login("Google", "d", "https://accounts.google.com"), login("YouTube", "d", "youtube.com"), login("Keduanya", "d", "google.com", "https://youtube.com"),
+		login("Rantai 1", "h", "a.example", "b.example"), login("Rantai 2", "h", "b.example", "c.example"), login("Rantai 3", "h", "a.example"),
 		login("Aplikasi", "e", "androidapp://com.tokopedia.tkpd"), login("Webnya", "e", "tokopedia.com"),
 		login("Port 1", "f", "http://10.0.0.5:8080"), login("Port 2", "f", "http://10.0.0.5:9090"),
 		// Nothing in common.
@@ -236,7 +237,7 @@ func TestLeakCheckSendsNothingButPrefixes(t *testing.T) {
 	for _, l := range h.Leaked {
 		got = append(got, fmt.Sprintf("%s %d", named(t, v, l.ID)[0], l.Count))
 	}
-	if want := []string{"Satu 2413945", "Dua 2413945", "Tiga 3861"}; h.Unasked != 1 || !reflect.DeepEqual(got, want) {
+	if want := []string{"Dua 2413945", "Satu 2413945", "Tiga 3861"}; h.Unasked != 1 || !reflect.DeepEqual(got, want) {
 		t.Errorf("found %v with %d open, want %v with 1", got, h.Unasked, want)
 	}
 	*broken = ""

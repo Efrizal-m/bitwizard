@@ -31,7 +31,7 @@ const linkTo = (app, id) => h('a', { href: `#/item/${id}` }, nameOf(app, id));
 /** What is wrong with an item's password. It is filled in once the worker has looked. */
 export function remarksOn(app, entry) {
   const place = h('ul', { class: 'remarks', hidden: true });
-  if (!entry.password || entry.deleted_at) return place;
+  if (!entry.password) return place;
   app.call('health').then(({ weak, reused, leaked }) => {
     const reason = weak.find(({ id }) => id === entry.id)?.reason;
     const others = reused.find((ids) => ids.includes(entry.id))?.filter((id) => id !== entry.id) ?? [];
@@ -84,6 +84,7 @@ export async function healthPage(app) {
     leaks.hidden = !checked;
     leaks.replaceChildren(...[
       h('h2', {}, 'Kebocoran'),
+      leaked.length > 0 && h('p', {}, 'Password ini ada di daftar yang pernah bocor, jadi termasuk yang dicoba lebih dulu. Belum tentu akunmu yang bocor.'),
       leaked.length > 0 && h('ul', { class: 'contents' }, leaked.map(({ id, count }) => row(id, timesFound(count)))),
       unasked === 0 && !leaked.length && h('p', {}, 'Tidak ada password-mu yang ditemukan di daftar kebocoran.'),
       unasked > 0 && h('p', {}, 'Password-mu bisa dicocokkan dengan daftar password yang pernah bocor di internet, milik siapa pun. Ini lewat haveibeenpwned.com, langsung dari browser ini.'),

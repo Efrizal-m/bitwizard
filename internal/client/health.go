@@ -23,7 +23,8 @@ type Health struct {
 	Leaked  []LeakedPassword `json:"leaked"`
 	Unasked int              `json:"unasked"`
 
-	items map[digest][]string // the IDs of the items by the hash of their password
+	order []digest            // the hashes of the passwords, by the names of their items
+	items map[digest][]string // the IDs of the items with that password
 }
 
 // WeakPassword is an item with a password that is easy to guess, and what makes it so.
@@ -41,19 +42,17 @@ func (v *Vault) Health() (*Health, error) {
 	}
 	out := *h
 	out.Leaked = []LeakedPassword{}
-	for d, ids := range h.items {
+	for _, d := range h.order {
 		count, known := v.leaks[d]
 		if !known {
 			out.Unasked++
 		} else if count > 0 {
-			for _, id := range ids {
+			for _, id := range h.items[d] {
 				out.Leaked = append(out.Leaked, LeakedPassword{ID: id, Count: count})
 			}
 		}
 	}
-	slices.SortFunc(out.Leaked, func(a, b LeakedPassword) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortStableFunc(out.Leaked, func(a, b LeakedPassword) int { return cmp.Compare(b.Count, a.Count) })
 	return &out, nil
 }
 
@@ -76,7 +75,6 @@ func (v *Vault) health() (*Health, error) {
 
 	h := &Health{Weak: []WeakPassword{}, Reused: [][]string{}, items: map[digest][]string{}}
 	groups := map[digest][]*Entry{}
-	var order []digest
 	for i := range entries {
 		e := &entries[i]
 		if e.Password == "" {
@@ -88,12 +86,12 @@ func (v *Vault) health() (*Health, error) {
 		}
 		d := sha1.Sum([]byte(e.Password))
 		if groups[d] == nil {
-			order = append(order, d)
+			h.order = append(h.order, d)
 		}
 		groups[d] = append(groups[d], e)
 		h.items[d] = append(h.items[d], e.ID)
 	}
-	for _, d := range order {
+	for _, d := range h.order {
 		if severalSites(groups[d]) {
 			h.Reused = append(h.Reused, h.items[d])
 		}

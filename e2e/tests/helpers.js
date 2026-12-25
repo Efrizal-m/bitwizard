@@ -239,11 +239,11 @@ export async function openAccount(page, part) {
 const unsquared = (squares) => squares.innerText().then((text) => text.replace(/\s/g, ''));
 
 /**
- * Stands in for Have I Been Pwned, which knows these passwords. Returns the paths that
- * were asked for, and a way to break the service.
+ * Stands in for Have I Been Pwned, which knows these passwords. Returns what it was asked,
+ * and two ways to disturb it: down, or a promise to wait for before it answers.
  */
 export async function leakService(page, leaked) {
-  const service = { asked: [], down: false };
+  const service = { asked: [], down: false, wait: null };
   page.leaksAllowed = true; // see watch
   await page.route('https://api.pwnedpasswords.com/**', async (route) => {
     const request = route.request();
@@ -253,6 +253,7 @@ export async function leakService(page, leaked) {
     }
     const prefix = new URL(request.url()).pathname.replace('/range/', '');
     service.asked.push({ url: request.url(), headers: await request.allHeaders() });
+    await service.wait;
     if (service.down) {
       await route.abort();
       return;
