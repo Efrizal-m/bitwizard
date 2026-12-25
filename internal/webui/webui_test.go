@@ -8,10 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/Efrizal-m/bitwizard/internal/client"
 )
 
 func get(h http.Handler, path string, hdr ...string) *httptest.ResponseRecorder {
@@ -229,5 +232,29 @@ func TestBuildWithoutModuleSaysSo(t *testing.T) {
 	}
 	if rec := get(h, "/"); h.Complete() || rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "make build") {
 		t.Fatalf("complete %v, status %d, body %q", h.Complete(), rec.Code, rec.Body)
+	}
+}
+
+// The page and the core must agree on what cards and identities have, and on what stays
+// hidden.
+func TestKindsAreTheSameAsInTheCore(t *testing.T) {
+	raw, err := static.ReadFile("static/kinds.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]client.Part{}
+	for _, kind := range regexp.MustCompile(`(?s)\n  (\w+): \{ label: '[^']+', parts: \[(.*?)\] \}`).FindAllStringSubmatch(string(raw), -1) {
+		for _, part := range regexp.MustCompile(`\{ key: '(\w+)', label: '[^']+'(, hidden: true)?`).FindAllStringSubmatch(kind[2], -1) {
+			got[kind[1]] = append(got[kind[1]], client.Part{Key: part[1], Hidden: part[2] != ""})
+		}
+	}
+	want := map[string][]client.Part{}
+	for kind, parts := range client.Parts {
+		for _, p := range parts {
+			want[kind] = append(want[kind], client.Part{Key: p.Key, Hidden: p.Hidden})
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("kinds.js has\n%+v\nand the core\n%+v", got, want)
 	}
 }

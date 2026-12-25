@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -76,7 +77,13 @@ func (v *Vault) ExportPlain() (*Export, error) {
 			}
 			x.FolderID = &id
 		}
-		for _, f := range e.Fields {
+		var spare []Field // before the others, so that coming back they are taken first
+		for _, l := range bitwardenLacks {
+			if value := e.Details[l.key]; l.itemType == e.Type && value != "" {
+				spare = append(spare, Field{Name: l.name, Value: value, Hidden: l.hidden})
+			}
+		}
+		for _, f := range slices.Concat(spare, e.Fields) {
 			kind := bitwardenText
 			if f.Hidden {
 				kind = bitwardenHidden
@@ -86,9 +93,14 @@ func (v *Vault) ExportPlain() (*Export, error) {
 		for _, old := range e.History {
 			x.PasswordHistory = append(x.PasswordHistory, bitwardenOldPassword{LastUsedDate: isoTime(old.ReplacedAt), Password: old.Password})
 		}
-		if e.Type == TypeNote {
+		switch e.Type {
+		case TypeNote:
 			x.Type, x.SecureNote = bitwardenNoteType, &bitwardenNote{}
-		} else {
+		case TypeCard:
+			x.Type, x.Card = bitwardenCardType, cardFor(e.Details)
+		case TypeIdentity:
+			x.Type, x.Identity = bitwardenIdentityType, identityFor(e.Details)
+		default:
 			x.Login = &bitwardenLogin{Username: e.Username, Password: e.Password, URIs: []bitwardenURI{}}
 			for _, u := range e.URIs {
 				x.Login.URIs = append(x.Login.URIs, bitwardenURI{URI: u})
@@ -102,6 +114,35 @@ func (v *Vault) ExportPlain() (*Export, error) {
 	slices.SortFunc(doc.Folders, func(a, b bitwardenGroup) int { return strings.Compare(a.Name, b.Name) })
 	out.Data, err = json.MarshalIndent(doc, "", "  ")
 	return out, err
+}
+
+// cardFor writes a card the way Bitwarden does. Empty parts are left out.
+func cardFor(details map[string]string) json.RawMessage {
+	year, month, _ := strings.Cut(details[partExpires], "-")
+	return object(map[string]string{
+		"cardholderName": details[partHolder], "brand": CardBrand(details[partNumber]), "number": details[partNumber],
+		"expMonth": strings.TrimPrefix(month, "0"), "expYear": year, "code": details[partCode],
+	})
+}
+
+// identityFor writes an identity the way Bitwarden does.
+func identityFor(details map[string]string) json.RawMessage {
+	first, last := details[partFullName], ""
+	if i := strings.LastIndexByte(first, ' '); i > 0 {
+		first, last = first[:i], first[i+1:]
+	}
+	lines := append(strings.SplitN(details[partAddress], "\n", 3), "", "") // the third has the rest
+	return object(map[string]string{
+		"firstName": first, "lastName": last, "address1": lines[0], "address2": lines[1], "address3": lines[2],
+		"ssn": details[partID], "phone": details[partPhone], "email": details[partEmail],
+		"passportNumber": details[partPassport], "licenseNumber": details[partLicense],
+	})
+}
+
+func object(values map[string]string) json.RawMessage {
+	maps.DeleteFunc(values, func(_, value string) bool { return value == "" })
+	raw, _ := json.Marshal(values)
+	return raw
 }
 
 func (v *Vault) toExport() ([]Entry, *Export, error) {

@@ -1,8 +1,9 @@
 // Everything that is in an item, for the web vault and the extension's popup.
-import { h, formatTime } from './dom.js';
+import { h, formatDate, formatTime } from './dom.js';
 import { formerPasswords } from './former-passwords.js';
+import { expired, kinds, shownExpiry } from './kinds.js';
 import { codeNow, liveCode } from './live-code.js';
-import { copyButton, hiddenSecret } from './secrets.js';
+import { cardLook, copyButton, hiddenSecret } from './secrets.js';
 
 /** Only web addresses become links; anything else, such as javascript:, stays text. */
 function safeLink(uri) {
@@ -19,14 +20,35 @@ function line(label, value, ...actions) {
     h('dd', {}, h('div', { class: 'value' }, value), h('div', { class: 'tools' }, actions)));
 }
 
-function secretLine(app, label, secret, remarks) {
-  const { value, buttons } = hiddenSecret(app, label, secret);
+function secretLine(app, label, secret, remarks, look) {
+  const { value, buttons } = hiddenSecret(app, label, secret, label, look);
   return h('div', { class: 'line' }, h('dt', {}, label), h('dd', {}, value, h('div', { class: 'tools' }, buttons), remarks));
+}
+
+/** A line of text that may have lines of its own. */
+const textLine = (app, label, text) => line(label, text.includes('\n') ? h('p', { class: 'notes' }, text) : text, copyButton(app, label, text));
+
+/** A part that only cards or only identities have. */
+function partLine(app, { key, label, hidden }, value) {
+  if (key === 'number') return secretLine(app, label, value, null, cardLook(value));
+  if (hidden) return secretLine(app, label, value);
+  if (key === 'birth_date') {
+    const [year, month, day] = value.split('-').map(Number);
+    return textLine(app, label, formatDate(new Date(year, month - 1, day)));
+  }
+  if (key !== 'expires') return textLine(app, label, value);
+  const row = textLine(app, label, shownExpiry(value));
+  if (expired(value)) row.lastChild.append(h('p', { class: 'remarks' }, 'Kartu ini sudah tidak berlaku.'));
+  return row;
 }
 
 /** One ruled line for each part of an item. remarks goes below the password. */
 export function itemLines(app, entry, remarks) {
   const lines = [];
+  for (const part of kinds[entry.type]?.parts ?? []) {
+    const value = entry.details?.[part.key];
+    if (value) lines.push(partLine(app, part, value));
+  }
   if (entry.username) lines.push(line('Username', entry.username, copyButton(app, 'Username', entry.username)));
   if (entry.password) lines.push(secretLine(app, 'Password', entry.password, remarks));
   if (entry.totp) lines.push(line('Kode verifikasi', liveCode(app, entry.id), copyButton(app, 'Kode verifikasi', () => codeNow(app, entry.id))));
@@ -38,8 +60,7 @@ export function itemLines(app, entry, remarks) {
   }
   if (entry.totp) lines.push(secretLine(app, 'Secret TOTP', entry.totp));
   for (const f of entry.fields ?? []) {
-    lines.push(f.hidden ? secretLine(app, f.name, f.value)
-      : line(f.name, f.value.includes('\n') ? h('p', { class: 'notes' }, f.value) : f.value, copyButton(app, f.name, f.value)));
+    lines.push(f.hidden ? secretLine(app, f.name, f.value) : textLine(app, f.name, f.value));
   }
   if (entry.notes) lines.push(line('Catatan', h('p', { class: 'notes' }, entry.notes), copyButton(app, 'Catatan', entry.notes)));
   if (entry.tags?.length) lines.push(line('Tag', entry.tags.map((tag) => `#${tag}`).join(' ')));

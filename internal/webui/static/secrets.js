@@ -1,5 +1,6 @@
 // How secrets look on the page, and the buttons that act on them.
 import { h } from './dom.js';
+import { cardGroups } from './kinds.js';
 
 // Digits and symbols are coloured so that 1 and l, or 0 and O, cannot be mixed up.
 function kind(ch) {
@@ -13,9 +14,16 @@ function kind(ch) {
  * the password has to be typed on another device.
  */
 export function squares(secret) {
-  return h('p', { class: 'squares', translate: 'no' },
-    [...secret].map((ch) => h('span', { class: kind(ch) }, ch === ' ' ? '\u2423' : ch)));
+  return h('p', { class: 'squares', translate: 'no' }, one(secret));
 }
+
+const one = (part) => [...part].map((ch) => h('span', { class: kind(ch) }, ch === ' ' ? '\u2423' : ch));
+
+/** How a card number looks: in the groups that it is printed in, and hidden but for the last one. */
+export const cardLook = (number) => ({
+  open: () => h('p', { class: 'squares card', translate: 'no' }, cardGroups(number).map((group) => h('span', { class: 'group' }, one(group)))),
+  masked: () => (number.length < 12 ? mask() : h('p', {}, h('span', { class: 'mask', 'aria-hidden': 'true' }, '\u2022\u2022\u2022\u2022 '), number.slice(-4))),
+});
 
 /** A secret in squares, or as plain lines if it is something like a private key. */
 export function revealed(secret) {
@@ -38,15 +46,18 @@ export function copyButton(app, what, text, name = what) {
   }, 'Salin');
 }
 
-/** A secret that is hidden until it is asked for: its place on the page, and its buttons. */
-export function hiddenSecret(app, what, secret, name = what) {
-  const value = h('div', { class: 'value' }, mask());
+/**
+ * A secret that is hidden until it is asked for: its place on the page, and its buttons.
+ * The last argument is for a secret with a look of its own.
+ */
+export function hiddenSecret(app, what, secret, name = what, { masked = mask, open = () => revealed(secret) } = {}) {
+  const value = h('div', { class: 'value' }, masked());
   let shown = false;
   const toggle = h('button', {
     type: 'button', class: 'quiet', 'aria-label': `Lihat ${name.toLowerCase()}`,
     onclick() {
       shown = !shown;
-      value.replaceChildren(shown ? revealed(secret) : mask());
+      value.replaceChildren(shown ? open() : masked());
       toggle.textContent = shown ? 'Sembunyikan' : 'Lihat';
       toggle.setAttribute('aria-label', `${toggle.textContent} ${name.toLowerCase()}`);
     },

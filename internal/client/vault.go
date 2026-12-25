@@ -29,9 +29,6 @@ var (
 var newKDF = vaultcrypto.NewKDFParams
 
 const (
-	TypeLogin = "login"
-	TypeNote  = "note"
-
 	dataVersion = 1
 	maxDocSize  = 256 * 1024
 )
@@ -57,6 +54,8 @@ type ItemData struct {
 	Fields   []Field  `json:"fields,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
 	Favorite bool     `json:"favorite,omitempty"`
+	// Details holds what only a card or an identity has, by the keys in Parts.
+	Details map[string]string `json:"details,omitempty"`
 	// History holds the former passwords, the latest first. Change keeps it.
 	History []OldPassword `json:"history,omitempty"`
 }
@@ -391,10 +390,14 @@ func (v *Vault) encrypt(id string, d ItemData, unknown map[string]json.RawMessag
 		d.Type = TypeLogin
 	}
 	switch {
-	case d.Type != TypeLogin && d.Type != TypeNote:
+	case !validType(d.Type):
 		return nil, fmt.Errorf("unknown item type %q", d.Type)
 	case strings.TrimSpace(d.Name) == "":
 		return nil, errors.New("an item needs a name")
+	}
+	var err error
+	if d.Details, err = cleanDetails(d.Type, d.Details); err != nil {
+		return nil, err
 	}
 	doc, err := json.Marshal(d)
 	if err != nil {

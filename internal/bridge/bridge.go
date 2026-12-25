@@ -26,6 +26,7 @@ const (
 	codeUnreachable   = "unreachable"
 	codeTOTPSecret    = "totp_secret"
 	codeLeakService   = "leak_service"
+	codeCardExpiry    = "card_expiry"
 	codeInvalid       = "invalid"
 )
 
@@ -73,6 +74,8 @@ func classify(err error) *failure {
 		f.Code = codeTOTPSecret
 	case errors.Is(err, client.ErrLeakService):
 		f.Code = codeLeakService
+	case errors.Is(err, client.ErrExpiry):
+		f.Code = codeCardExpiry
 	case client.IsUnreachable(err):
 		f.Code = codeUnreachable
 	}

@@ -309,7 +309,7 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 /* ---- squared paper for secrets ---- */
 
 .squares { counter-reset: position; display: flex; flex-wrap: wrap; padding: 1px 0 0 1px; }
-.squares span {
+.squares span:not(.group) {
   counter-increment: position;
   position: relative;
   display: grid;
@@ -320,7 +320,8 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
   border: 1px solid var(--rule);
   font: 600 1.375rem/1 "Atkinson Mono", ui-monospace, monospace;
 }
-.squares span::after { content: counter(position); position: absolute; top: calc(100% + 2px); font: 400 0.6875rem/1 "Atkinson Next", sans-serif; color: var(--ink-soft); }
+.squares .group { display: flex; margin-right: 0.5rem; }
+.squares span:not(.group)::after { content: counter(position); position: absolute; top: calc(100% + 2px); font: 400 0.6875rem/1 "Atkinson Next", sans-serif; color: var(--ink-soft); }
 .squares .digit { color: var(--pen); }
 .squares .symbol { color: var(--danger); }
 .phrase { font: 600 1.5rem/1.4 "Atkinson Next", sans-serif; overflow-wrap: anywhere; }
@@ -440,6 +441,7 @@ dialog form { display: grid; gap: 1rem; }
   .index { border-radius: 6px 0 0 0; }
   .filters { overflow-x: auto; scrollbar-width: none; }
   .value { flex-basis: 8rem; }
+  .squares.card span:not(.group) { width: 1.5rem; height: 1.875rem; font-size: 1.0625rem; } /* two groups side by side */
   .leaf { border-radius: 6px 6px 0 0; display: none; }
   .tabs button { border-radius: 0 5px 5px 0; }
   .nav { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; height: var(--nav-height); padding-bottom: env(safe-area-inset-bottom); display: grid; grid-template-columns: repeat(4, 1fr); background: var(--cover); }

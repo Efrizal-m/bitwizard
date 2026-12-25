@@ -51,7 +51,7 @@ func TestLook(t *testing.T) {
 		}
 	}
 	p := Look(vault(), "https://github.com/login")
-	want := Summary{ID: "gh", Type: "login", Name: "GitHub", Username: "budi", Hosts: []string{"github.com"}, SameHost: true, HasPassword: true, HasCode: true}
+	want := Summary{ID: "gh", Type: "login", Name: "GitHub", Detail: "budi", Hosts: []string{"github.com"}, SameHost: true, HasPassword: true, HasCode: true}
 	if p.Host != "github.com" || p.Insecure || !reflect.DeepEqual(p.Matches[0], want) {
 		t.Errorf("page = %+v", p)
 	}

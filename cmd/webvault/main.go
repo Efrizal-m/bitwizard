@@ -55,7 +55,7 @@ type summary struct {
 	ID        string   `json:"id"`
 	Type      string   `json:"type"`
 	Name      string   `json:"name"`
-	Username  string   `json:"username"`
+	Detail    string   `json:"detail"` // see client.ItemData.Hint
 	URIs      []string `json:"uris"`
 	Tags      []string `json:"tags"`
 	Favorite  bool     `json:"favorite"`
@@ -99,8 +99,8 @@ func (c *core) list() (*list, error) {
 	}
 	for _, e := range entries {
 		out.Items = append(out.Items, summary{
-			ID: e.ID, Type: e.Type, Name: e.Name, Username: e.Username, URIs: e.URIs, Tags: e.Tags,
-			Favorite: e.Favorite, HasSecret: e.Password != "", UpdatedAt: e.UpdatedAt, DeletedAt: e.DeletedAt,
+			ID: e.ID, Type: e.Type, Name: e.Name, Detail: e.Hint(), URIs: e.URIs, Tags: e.Tags,
+			Favorite: e.Favorite, HasSecret: e.Quick() != "", UpdatedAt: e.UpdatedAt, DeletedAt: e.DeletedAt,
 		})
 	}
 	return out, nil

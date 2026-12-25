@@ -86,7 +86,9 @@ const app = {
     }
   },
 
-  copyPassword: (id) => app.copy('Password', app.call('get', { id }).then((entry) => entry.password)),
+  /** Copies what an item is most often opened for: a password, or the number of a card. */
+  copyQuick: ({ id, type }) => app.copy(type === 'card' ? 'Nomor kartu' : 'Password',
+    app.call('get', { id }).then((entry) => (type === 'card' ? entry.details.number : entry.password))),
 
   /** Opens the vault with the master password: from the copy at once, or with the server. */
   async unlock(password) {

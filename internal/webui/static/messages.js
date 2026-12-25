@@ -16,6 +16,7 @@ const texts = {
   conflict: 'Item ini sudah diubah di perangkat lain, jadi perubahanmu belum disimpan. Versi terbarunya sudah dimuat di daftar.',
   trashed: 'Item ini ada di sampah. Pulihkan dulu sebelum mengubahnya.',
   not_found: 'Item ini sudah tidak ada.',
+  card_expiry: 'Tanggal berlaku kartunya tidak terbaca. Tulis bulan dan tahunnya, misalnya 07/28.',
   already_initialized: 'Server ini sudah punya akun. Muat ulang halaman untuk masuk.',
   cross_origin: 'Server menolak permintaan ini karena alamatnya tidak cocok dengan alamat halaman. Buka BitWizard lewat alamat aslinya.',
   internal: 'Server mengalami kesalahan. Periksa log-nya, lalu coba lagi.',

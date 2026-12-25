@@ -79,9 +79,9 @@ func cmdImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d logins and %d notes to import.\n", im.Logins, im.Notes)
+	fmt.Printf("To import: %d logins, %d cards, %d identities and %d notes.\n", im.Logins, im.Cards, im.Identities, im.Notes)
 	if im.Converted > 0 {
-		fmt.Printf("%d of the notes were cards, identities or similar; their contents became fields.\n", im.Converted)
+		fmt.Printf("%d of the notes were keys, bank accounts or similar; their contents became fields.\n", im.Converted)
 	}
 	if im.Duplicates > 0 {
 		fmt.Printf("%d left out because the vault has them already.\n", im.Duplicates)

@@ -36,13 +36,14 @@ export function importPage(app) {
   }
 
   function show(found, again) {
-    const count = found.logins + found.notes;
-    const kinds = [found.logins && `${found.logins} login`, found.notes && `${found.notes} catatan`].filter(Boolean).join(' dan ');
+    const kinds = [[found.logins, 'login'], [found.cards, 'kartu'], [found.identities, 'identitas'], [found.notes, 'catatan']].filter(([n]) => n);
+    const count = kinds.reduce((sum, [n]) => sum + n, 0);
+    const words = kinds.map(([n, kind]) => `${n} ${kind}`);
     place.replaceChildren(
       h('h2', {}, count ? `${count} item baru dari ${sources[found.source]}` : 'Tidak ada item baru'),
       h('ul', { class: 'facts' },
-        count ? h('li', {}, `${kinds} akan ditambahkan.`) : '',
-        found.converted ? h('li', {}, `${found.converted} di antaranya kartu, identitas, atau sejenisnya. Isinya disimpan sebagai catatan dengan field.`) : '',
+        count ? h('li', {}, `${words.length > 1 ? `${words.slice(0, -1).join(', ')} dan ${words.at(-1)}` : words[0]} akan ditambahkan.`) : '',
+        found.converted ? h('li', {}, `${found.converted} catatan di antaranya kunci SSH, rekening, atau sejenisnya. Isinya disimpan sebagai field.`) : '',
         found.duplicates ? h('li', {}, `${found.duplicates} dilewati karena sama persis dengan item yang sudah ada.`) : '',
         found.too_large ? h('li', {}, `Terlalu besar, jadi tidak ikut: ${list(found.too_large)}.`) : '',
         found.passkeys ? h('li', {}, `Passkey tidak bisa dipindahkan. Passkey untuk ${list(found.passkeys)} tetap di tempat lama.`) : ''),

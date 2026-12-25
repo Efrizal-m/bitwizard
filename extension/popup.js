@@ -4,6 +4,7 @@ import { h, busy, field } from './dom.js';
 import { form, passwordField } from './forms.js';
 import { generator } from './generator.js';
 import { itemLines } from './item-lines.js';
+import { kinds } from './kinds.js';
 import { ask, say } from './link.js';
 import { codeNow, liveCode } from './live-code.js';
 import { copyButton } from './secrets.js';
@@ -162,7 +163,7 @@ function row(item, i, all) {
     h('span', { class: 'letter', 'aria-hidden': 'true' }, i === 0 || letterOf(all[i - 1].name) !== letter ? letter : ''),
     h('button', { type: 'button', class: 'entry', onclick: go(itemPage, item.id) },
       h('span', { class: item.favorite ? 'name marked' : 'name' }, item.name),
-      h('span', { class: 'detail' }, item.type === 'note' ? 'Catatan aman' : [item.username || 'Tanpa username', site].filter(Boolean).join(', '))),
+      h('span', { class: 'detail' }, [item.detail || (item.type === 'login' ? 'Tanpa username' : kinds[item.type]?.label), site].filter(Boolean).join(', '))),
     match && button('Isi', () => fill(item.id), { class: 'solid', 'aria-label': `Isi ${item.name}` }));
 }
 
@@ -172,7 +173,7 @@ const codeRow = (item) => item.has_code && h('li', { class: 'coderow' }, h('span
 
 function matching(text) {
   const words = text.toLowerCase().split(/\s+/);
-  return items.filter((item) => words.every((word) => [item.name, item.username, ...(item.hosts ?? []), ...(item.tags ?? [])]
+  return items.filter((item) => words.every((word) => [item.name, item.detail, ...(item.hosts ?? []), ...(item.tags ?? [])]
     .some((part) => part.toLowerCase().includes(word))));
 }
 

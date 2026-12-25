@@ -391,6 +391,11 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   await page.bringToFront();
   await page.clock.install();
   await createAccount(page, server);
+  await page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Tambah' }).click();
+  await page.getByRole('button', { name: 'Kartu', exact: true }).click();
+  await page.getByLabel('Nama', { exact: true }).fill('Debit');
+  await page.getByLabel('Nomor kartu').fill('4111 1111 1111 1111');
+  await page.getByRole('button', { name: 'Simpan item' }).click();
   await addLogin(page, { name: 'Wifi', username: 'tamu', password: 'rumah-12345' });
   await page.getByRole('button', { name: 'Salin password', exact: true }).click();
   await expect(page.getByText('Password tersalin. Clipboard dibersihkan setelah 30 detik.')).toBeVisible();
@@ -400,6 +405,10 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   await page.getByRole('button', { name: 'Salin password Wifi' }).click(); // straight from the list
   await expect(page.getByText('Password tersalin.')).toBeVisible();
   expect(await paste()).toBe('rumah-12345');
+  // A card has no password. Its number is copied the way that websites take it.
+  await page.getByRole('button', { name: 'Salin nomor kartu Debit' }).click();
+  await expect(page.getByText('Nomor kartu tersalin.')).toBeVisible();
+  expect(await paste()).toBe('4111111111111111');
   await page.clock.runFor(31_000);
   await expect.poll(async () => (await paste()).trim()).toBe('');
   site.close();
