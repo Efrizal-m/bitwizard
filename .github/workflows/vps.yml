@@ -75,7 +75,7 @@ jobs:
           esac
           make release ARCHS="$arch"
           mv "dist/linux-$arch" package
-          cp deploy/smoke.sh deploy/install.sh deploy/bitwizard.service package/
+          cp deploy/smoke.sh deploy/install.sh deploy/tailscale.sh deploy/bitwizard.service package/
 
       - name: Copy to the server
         run: |

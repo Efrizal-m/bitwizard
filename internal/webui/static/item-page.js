@@ -1,6 +1,6 @@
 // The right page while an item is open.
 import { h, busy, confirmDialog, formatDate, formatTime } from './dom.js';
-import { copyButton, mask, squares } from './secrets.js';
+import { copyButton, mask, revealed } from './secrets.js';
 
 const TRASH_DAYS = 30;
 
@@ -26,7 +26,7 @@ function secretLine(app, label, secret) {
     type: 'button', class: 'quiet', 'aria-label': `Lihat ${label.toLowerCase()}`,
     onclick() {
       shown = !shown;
-      value.replaceChildren(shown ? squares(secret) : mask());
+      value.replaceChildren(shown ? revealed(secret) : mask());
       toggle.textContent = shown ? 'Sembunyikan' : 'Lihat';
       toggle.setAttribute('aria-label', `${toggle.textContent} ${label.toLowerCase()}`);
     },
@@ -47,7 +47,8 @@ export function itemPage(app, entry) {
   }
   if (entry.totp) lines.push(secretLine(app, 'Secret TOTP', entry.totp));
   for (const f of entry.fields ?? []) {
-    lines.push(f.hidden ? secretLine(app, f.name, f.value) : line(f.name, f.value, copyButton(app, f.name, f.value)));
+    lines.push(f.hidden ? secretLine(app, f.name, f.value)
+      : line(f.name, f.value.includes('\n') ? h('p', { class: 'notes' }, f.value) : f.value, copyButton(app, f.name, f.value)));
   }
   if (entry.notes) lines.push(line('Catatan', h('p', { class: 'notes' }, entry.notes), copyButton(app, 'Catatan', entry.notes)));
   if (entry.tags?.length) lines.push(line('Tag', entry.tags.map((tag) => `#${tag}`).join(' ')));

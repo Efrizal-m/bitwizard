@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
@@ -71,6 +72,20 @@ func IsUnreachable(err error) bool {
 	return errors.As(err, &ue)
 }
 
+const (
+	normalLimit = 30 * time.Second
+	// slowLimit is for requests that carry a whole vault or wait for Google.
+	slowLimit = 6 * time.Minute
+)
+
+func (a *API) do(ctx context.Context, method, path string, in, out any) error {
+	return a.send(ctx, normalLimit, method, path, in, out)
+}
+
+func (a *API) doSlow(ctx context.Context, method, path string, in, out any) error {
+	return a.send(ctx, slowLimit, method, path, in, out)
+}
+
 func (a *API) Status(ctx context.Context) (api.Status, error) {
 	var out api.Status
 	return out, a.do(ctx, methodGet, api.Prefix+"/status", nil, &out)
@@ -95,6 +110,28 @@ func (a *API) RevokeAllSessions(ctx context.Context) error {
 func (a *API) Audit(ctx context.Context, limit int) ([]api.AuditEvent, error) {
 	var out api.AuditList
 	return out.Events, a.do(ctx, methodGet, fmt.Sprintf("%s/audit?limit=%d", api.Prefix, limit), nil, &out)
+}
+
+func (a *API) TwoFactor(ctx context.Context) (api.TwoFactorStatus, error) {
+	var out api.TwoFactorStatus
+	return out, a.do(ctx, methodGet, api.Prefix+"/two-factor", nil, &out)
+}
+
+func (a *API) Backup(ctx context.Context) (api.BackupStatus, error) {
+	var out api.BackupStatus
+	return out, a.do(ctx, methodGet, api.Prefix+"/backup", nil, &out)
+}
+
+// BackupNow makes the server write a backup and returns how it went.
+func (a *API) BackupNow(ctx context.Context) (api.BackupStatus, error) {
+	var out api.BackupStatus
+	return out, a.doSlow(ctx, methodPost, api.Prefix+"/backup", nil, &out)
+}
+
+// LatestBackup fetches the newest backup, still encrypted.
+func (a *API) LatestBackup(ctx context.Context) (api.BackupFile, error) {
+	var out api.BackupFile
+	return out, a.doSlow(ctx, methodGet, api.Prefix+"/backup/latest", nil, &out)
 }
 
 // State is what a client keeps on disk between runs: where it is logged in, and an

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/backup"
+	"github.com/Efrizal-m/bitwizard/internal/keyring"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
@@ -28,11 +30,19 @@ func newServer(t *testing.T, trustProxy bool) (*Server, *store.Store, *time.Time
 	}
 	t.Cleanup(func() { st.Close() })
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	s, err := New(context.Background(), Config{Store: st, TrustProxy: trustProxy, Now: func() time.Time { return now }})
+	cfg := config(t, st)
+	cfg.TrustProxy, cfg.Now = trustProxy, func() time.Time { return now }
+	s, err := New(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, st, &now
+}
+
+// config returns what every server needs besides its store.
+func config(t *testing.T, st *store.Store) Config {
+	ring := keyring.New(randomBytes(32))
+	return Config{Store: st, Ring: ring, Backup: backup.New(t.Context(), backup.Config{Store: st, Ring: ring, Dir: t.TempDir()})}
 }
 
 func call(h http.Handler, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -172,6 +182,7 @@ func TestRequestsWithoutAValidSessionAreRejected(t *testing.T) {
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, api.Prefix + "/sync"},
 		{http.MethodPost, api.Prefix + "/items"},
+		{http.MethodPost, api.Prefix + "/items/batch"},
 		{http.MethodPut, api.Prefix + "/items/" + vaultcrypto.NewID()},
 		{http.MethodDelete, api.Prefix + "/items/" + vaultcrypto.NewID()},
 		{http.MethodGet, api.Prefix + "/session"},
@@ -179,7 +190,18 @@ func TestRequestsWithoutAValidSessionAreRejected(t *testing.T) {
 		{http.MethodDelete, api.Prefix + "/sessions"},
 		{http.MethodPost, api.Prefix + "/account/password"},
 		{http.MethodGet, api.Prefix + "/audit"},
+		{http.MethodPost, api.Prefix + "/audit/exported"},
 		{http.MethodPost, api.Prefix + "/auth/logout"},
+		{http.MethodGet, api.Prefix + "/two-factor"},
+		{http.MethodPost, api.Prefix + "/two-factor"},
+		{http.MethodPost, api.Prefix + "/two-factor/disable"},
+		{http.MethodPost, api.Prefix + "/two-factor/recovery-codes"},
+		{http.MethodGet, api.Prefix + "/backup"},
+		{http.MethodPost, api.Prefix + "/backup"},
+		{http.MethodPut, api.Prefix + "/backup/key"},
+		{http.MethodGet, api.Prefix + "/backup/latest"},
+		{http.MethodPost, api.Prefix + "/backup/drive"},
+		{http.MethodPost, api.Prefix + "/backup/drive/disconnect"},
 	} {
 		for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer not-a-session"}, {"Authorization": "Basic abc"}, {"Cookie": cookieName + "=not-a-session"}} {
 			rec := call(h, target.method, target.path, "{}", hdr)
@@ -404,7 +426,9 @@ func TestWebVaultDoesNotShadowTheAPI(t *testing.T) {
 	}
 	defer st.Close()
 	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	s, err := New(context.Background(), Config{Store: st, Web: page})
+	cfg := config(t, st)
+	cfg.Web = page
+	s, err := New(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

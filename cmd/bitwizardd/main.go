@@ -3,6 +3,11 @@
 // It is meant to sit behind a VPN or a TLS-terminating reverse proxy. Started on a
 // non-loopback address without TLS it refuses to run unless told the link is
 // protected some other way.
+//
+// `bitwizardd disable-2fa` turns two-factor sign-in off for an owner who has lost both
+// the authenticator app and the recovery codes. It works because whoever can read the
+// server's files is past everything that two-factor sign-in protects; the vault itself
+// stays closed without the master password.
 package main
 
 import (
@@ -20,6 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Efrizal-m/bitwizard/internal/backup"
+	"github.com/Efrizal-m/bitwizard/internal/keyring"
 	"github.com/Efrizal-m/bitwizard/internal/server"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/webui"
@@ -28,6 +35,11 @@ import (
 var version = "dev"
 
 func main() {
+	run := serve
+	if len(os.Args) > 1 && os.Args[1] == "disable-2fa" {
+		run = disableTwoFactor
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "bitwizardd:", err)
 		os.Exit(1)
@@ -41,9 +53,48 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-func run() error {
+const databaseName = "bitwizard.db"
+
+func dataDirFlag() *string {
+	return flag.String("data-dir", env("BITWIZARD_DATA_DIR", "data"), "directory for the database, the server key, backups and the setup token")
+}
+
+func disableTwoFactor() error {
+	dataDir := dataDirFlag()
+	flag.Parse()
+	path := filepath.Join(*dataDir, databaseName)
+	if _, err := os.Stat(path); err != nil {
+		return err // rather than creating an empty database there
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	user, err := st.FirstUser(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("this server has no account yet")
+	}
+	if err != nil {
+		return err
+	}
+	if user.TOTPSecret == nil {
+		fmt.Printf("Two-factor sign-in is not on for %s.\n", user.Email)
+		return nil
+	}
+	now := time.Now().UnixMilli()
+	if err := st.DisableTOTP(ctx, user.ID, now); err != nil {
+		return err
+	}
+	err = st.AddAudit(ctx, store.AuditEvent{UserID: user.ID, Type: "two_factor_disabled", At: now, IP: "server", UserAgent: "bitwizardd", Detail: "disable-2fa"})
+	fmt.Printf("Two-factor sign-in is now off for %s. The master password alone is enough to sign in, so turn it on again soon.\n", user.Email)
+	return err
+}
+
+func serve() error {
 	listen := flag.String("listen", env("BITWIZARD_LISTEN", "127.0.0.1:8222"), "address to listen on")
-	dataDir := flag.String("data-dir", env("BITWIZARD_DATA_DIR", "data"), "directory for the database and the setup token")
+	dataDir := dataDirFlag()
 	tlsCert := flag.String("tls-cert", os.Getenv("BITWIZARD_TLS_CERT"), "TLS certificate file (serve HTTPS directly)")
 	tlsKey := flag.String("tls-key", os.Getenv("BITWIZARD_TLS_KEY"), "TLS private key file")
 	trustProxy := flag.Bool("trust-proxy", os.Getenv("BITWIZARD_TRUST_PROXY") == "1", "take client address and scheme from X-Forwarded-* (only behind your own reverse proxy)")
@@ -73,14 +124,22 @@ func run() error {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return err
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "bitwizard.db"))
+	st, err := store.Open(filepath.Join(*dataDir, databaseName))
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	ring, err := keyring.Load(filepath.Join(*dataDir, "server.key"))
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	backups := backup.New(ctx, backup.Config{
+		Store: st, Ring: ring, Dir: filepath.Join(*dataDir, "backups"), Logger: log, Version: version,
+		GoogleURL: os.Getenv("BITWIZARD_TEST_GOOGLE_URL"),
+	})
 
 	web, err := webui.New()
 	if err != nil {
@@ -92,7 +151,7 @@ func run() error {
 
 	tokenPath := filepath.Join(*dataDir, "setup-token")
 	srv, err := server.New(ctx, server.Config{
-		Store: st, Logger: log, Version: version, TrustProxy: *trustProxy, Web: web,
+		Store: st, Ring: ring, Backup: backups, Logger: log, Version: version, TrustProxy: *trustProxy, Web: web,
 		OnSetupDone: func() {
 			os.Remove(tokenPath)
 			log.Info("account created; setup is now closed")
@@ -127,6 +186,8 @@ func run() error {
 		ErrorLog:          slog.NewLogLogger(handler, slog.LevelWarn),
 	}
 	go srv.RunMaintenance(ctx, time.Hour)
+	backupsDone := make(chan struct{})
+	go func() { backups.Loop(ctx); close(backupsDone) }()
 
 	errc := make(chan error, 1)
 	go func() {
@@ -146,10 +207,9 @@ func run() error {
 	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		return err
-	}
-	return nil
+	err = httpServer.Shutdown(shutdownCtx)
+	<-backupsDone // it stops with ctx; the database must not close under it
+	return err
 }
 
 // loopback reports whether a listen address is reachable only from this machine.

@@ -1,5 +1,5 @@
 // The left page: search, filters, the ruled list, and the index tabs on its edge.
-import { h, formatTime } from './dom.js';
+import { h, formatDay, formatTime } from './dom.js';
 
 const collator = new Intl.Collator('id', { sensitivity: 'base', numeric: true });
 
@@ -37,10 +37,11 @@ export function createIndex(app) {
   const filters = h('div', { class: 'filters', role: 'group', 'aria-label': 'Saring daftar' });
   const list = h('ol', { class: 'entries' });
   const message = h('div', { class: 'empty' });
+  const alert = h('div', { class: 'alert', hidden: true });
   const foot = h('p', { class: 'foot' });
   const tabs = h('nav', { class: 'tabs', 'aria-label': 'Indeks huruf' });
   const page = h('section', { class: 'page index', 'aria-label': 'Daftar item', onscroll: markTab },
-    h('h1', { class: 'offscreen' }, 'Daftar item'), filters, message, list, foot);
+    h('h1', { class: 'offscreen' }, 'Daftar item'), filters, alert, message, list, foot);
 
   // Up and down move through the list like a menu.
   list.addEventListener('keydown', (event) => {
@@ -84,8 +85,8 @@ export function createIndex(app) {
     }
     if (filter === 'trash') return [h('p', {}, 'Sampah kosong.')];
     if (filter !== 'all') return [h('p', {}, 'Belum ada item di sini.')];
-    return [h('p', {}, 'Belum ada item. Mulai dari login yang paling sering kamu pakai.'),
-      h('a', { class: 'solid', href: '#/new' }, 'Tambah item')];
+    return [h('p', {}, 'Belum ada item. Mulai dari login yang paling sering kamu pakai, atau pindahkan semuanya dari password manager lama.'),
+      h('div', { class: 'actions' }, h('a', { class: 'solid', href: '#/new' }, 'Tambah item'), h('a', { class: 'plain', href: '#/account/import' }, 'Impor'))];
   }
 
   function row({ item, letter }, i) {
@@ -116,8 +117,25 @@ export function createIndex(app) {
       type: 'button', 'data-letter': letter, 'aria-label': `Ke huruf ${letter}`,
       onclick() { list.children[rows.findIndex((r) => r.letter === letter)].scrollIntoView({ block: 'start' }); },
     }, letter)));
+    renderBackup();
     select(app.route?.id);
     markTab();
+  }
+
+  /**
+   * Warns when backups fail, because nobody goes to look for that. Without a copy outside
+   * the server there is a quieter reminder below the list, once there is something to lose.
+   */
+  function renderBackup() {
+    const { backup } = app;
+    alert.hidden = !backup?.problem;
+    alert.replaceChildren(...(backup?.problem ? [
+      h('span', {}, backup.problem_since ? `Backup gagal sejak ${formatDay(backup.problem_since)}.` : 'Backup belum berjalan.'),
+      h('a', { class: 'quiet', href: '#/account/backup' }, 'Periksa')] : []));
+    foot.querySelector('.reminder')?.remove();
+    if (backup && !backup.problem && !backup.drive.connected && app.items.length) {
+      foot.append(h('span', { class: 'reminder' }, 'Backup hanya ada di server ini. ', h('a', { class: 'quiet', href: '#/account/backup' }, 'Atur')));
+    }
   }
 
   /** Marks the open item in the list. */
@@ -138,5 +156,5 @@ export function createIndex(app) {
     }
   }
 
-  return { search, page, tabs, render, select };
+  return { search, page, tabs, render, renderBackup, select };
 }

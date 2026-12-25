@@ -6,6 +6,7 @@ Go implementation is correct and not merely self-consistent.
 
 Usage: python3 gen_vectors.py > vectors.json    (needs: pip install cryptography>=44)
 """
+import base64
 import hashlib
 import json
 import struct
@@ -50,12 +51,9 @@ def seal(key, nonce24, plaintext, aad):
     return FORMAT_V1 + nonce24 + ct
 
 
-def derive(password, salt, mem_kib, time, threads):
+def derive(password, salt, mem_kib, time, threads, *labels):
     master = Argon2id(salt=salt, length=32, iterations=time, lanes=threads, memory_cost=mem_kib).derive(password)
-    sub = lambda info: HKDF(algorithm=SHA256(), length=32, salt=None, info=info).derive(master)
-    auth, kek = sub(b"bitwizard/v1/auth"), sub(b"bitwizard/v1/kek")
-    auth_hash = hashlib.sha256(b"bitwizard/v1/auth-hash\x00" + auth).digest()
-    return auth, kek, auth_hash
+    return [HKDF(algorithm=SHA256(), length=32, salt=None, info=label).derive(master) for label in labels]
 
 
 def det(label, n):
@@ -75,9 +73,12 @@ for name, password, mem_kib, time, threads in [
     ("non-ascii", "kata sandi rahasia ✓ 日本語", 19 * 1024, 2, 2),
 ]:
     salt = det("salt/" + name, 16)
-    auth, kek, auth_hash = derive(password.encode("utf-8"), salt, mem_kib, time, threads)
+    auth, kek, backup = derive(password.encode("utf-8"), salt, mem_kib, time, threads,
+                               b"bitwizard/v1/auth", b"bitwizard/v1/kek", b"bitwizard/v1/backup")
+    auth_hash = hashlib.sha256(b"bitwizard/v1/auth-hash\x00" + auth).digest()
     kdf.append({"name": name, "password": password, "salt": salt.hex(), "mem_kib": mem_kib, "time": time,
-                "threads": threads, "auth": auth.hex(), "kek": kek.hex(), "auth_hash": auth_hash.hex()})
+                "threads": threads, "auth": auth.hex(), "kek": kek.hex(), "backup": backup.hex(),
+                "auth_hash": auth_hash.hex()})
 
 aead = []
 for name, plaintext, aad in [
@@ -96,6 +97,20 @@ doc = json.dumps({"v": 1, "type": "login", "name": "Contoh", "username": "budi",
                  separators=(",", ":")).encode()
 padded = doc + b" " * (-len(doc) % 256)
 
+# Sealed files: a header line, authenticated byte for byte, and one base64 envelope.
+files = []
+for fmt, label in [("bitwizard-backup", b"bitwizard/v1/backup"), ("bitwizard-export", b"bitwizard/v1/export")]:
+    password, salt, nonce = "sepeda ungu melompati awan", det("salt/" + fmt, 16), det("nonce/" + fmt, 24)
+    key, = derive(password.encode(), salt, 19 * 1024, 2, 1, label)
+    header = json.dumps({"format": fmt, "version": 1, "created_at": 1766631600000, "kdf": {
+        "alg": "argon2id", "mem_kib": 19 * 1024, "time": 2, "threads": 1, "salt": base64.b64encode(salt).decode(),
+    }}, separators=(",", ":")).encode()
+    content = b'{"pesan":"isi file"}'
+    content += b" " * (-len(content) % 256)
+    envelope = seal(key, nonce, content, b"bitwizard/v1/file\x00" + header)
+    files.append({"password": password, "nonce": nonce.hex(), "content": content.decode(),
+                  "file": (header + b"\n" + base64.b64encode(envelope) + b"\n").decode()})
+
 json.dump({
     "kdf": kdf,
     "aead": aead,
@@ -105,5 +120,6 @@ json.dump({
              "document": doc.decode(), "padded_len": len(padded),
              "envelope": seal(vault_key, item_nonce, padded,
                               b"bitwizard/v1/item\x00" + user_id.encode() + b"\x00" + item_id.encode()).hex()},
+    "files": files,
 }, sys.stdout, indent=1)
 sys.stdout.write("\n")

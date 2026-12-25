@@ -1,0 +1,79 @@
+package backup
+
+import (
+	"context"
+	"time"
+
+	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/store"
+)
+
+// export gives a snapshot the form it has in a backup. The secrets that the database
+// holds under this server's key are opened, because the next server has a key of its own.
+func (r *Runner) export(snap *store.Snapshot, conn *api.DriveConnection, now time.Time) (*api.Snapshot, error) {
+	u := snap.User
+	out := &api.Snapshot{
+		Version: api.SnapshotVersion, ServerVersion: r.Version, CreatedAt: now.UnixMilli(), Drive: conn,
+		Account: api.SnapshotAccount{
+			UserID: u.ID, Email: u.Email, KDF: u.KDF, AuthHash: u.AuthHash, WrappedVaultKey: u.WrappedVaultKey,
+			Rev: u.Rev, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		},
+		Items: make([]api.Item, 0, len(snap.Items)),
+	}
+	if u.TOTPSecret != nil {
+		secret, err := r.Ring.Open(keyring.TOTP(u.ID), u.TOTPSecret)
+		if err != nil {
+			return nil, err
+		}
+		tf := &api.SnapshotTwoFactor{Secret: secret, LastStep: u.TOTPLastStep, RecoveryCodes: []api.SnapshotRecoveryCode{}}
+		for _, c := range snap.RecoveryCodes {
+			tf.RecoveryCodes = append(tf.RecoveryCodes, api.SnapshotRecoveryCode{Hash: c.Hash, UsedAt: c.UsedAt})
+		}
+		out.Account.TwoFactor = tf
+	}
+	for _, it := range snap.Items {
+		out.Items = append(out.Items, api.Item{
+			ID: it.ID, Rev: it.Rev, Blob: it.Blob, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
+		})
+	}
+	for _, e := range snap.Audit {
+		out.Audit = append(out.Audit, api.AuditEvent{At: e.At, Type: e.Type, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
+	}
+	return out, nil
+}
+
+// Recover fills this server's empty database from a snapshot. The caller has checked the
+// snapshot. It returns store.ErrInitialized if there is an account already.
+func (r *Runner) Recover(ctx context.Context, in *api.Snapshot) error {
+	a := in.Account
+	snap := &store.Snapshot{User: store.User{
+		ID: a.UserID, Email: a.Email, KDF: a.KDF, AuthHash: a.AuthHash, WrappedVaultKey: a.WrappedVaultKey,
+		Rev: a.Rev, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+	}}
+	if tf := a.TwoFactor; tf != nil {
+		sealed, err := r.Ring.Seal(keyring.TOTP(a.UserID), tf.Secret)
+		if err != nil {
+			return err
+		}
+		snap.User.TOTPSecret, snap.User.TOTPLastStep = sealed, tf.LastStep
+		for _, c := range tf.RecoveryCodes {
+			snap.RecoveryCodes = append(snap.RecoveryCodes, store.RecoveryCode{Hash: c.Hash, UsedAt: c.UsedAt})
+		}
+	}
+	for _, it := range in.Items {
+		snap.Items = append(snap.Items, store.Item{
+			ID: it.ID, Rev: it.Rev, Blob: it.Blob, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
+		})
+	}
+	for _, e := range in.Audit {
+		snap.Audit = append(snap.Audit, store.AuditEvent{Type: e.Type, At: e.At, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
+	}
+	if err := r.Store.Restore(ctx, snap); err != nil {
+		return err
+	}
+	if in.Drive == nil {
+		return nil
+	}
+	return r.saveConnection(ctx, in.Drive)
+}

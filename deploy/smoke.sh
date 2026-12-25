@@ -2,8 +2,9 @@
 # End-to-end smoke test for the built binaries.
 #
 # Starts a throwaway server in a temporary directory, drives it with the CLI as two
-# devices, and checks that no plaintext reaches the server's files. It never touches
-# a real data directory, so it is safe to run on a machine that hosts a live vault.
+# devices, recovers its backup on a second throwaway server, and checks that no plaintext
+# reaches the server's files. It never touches a real data directory, so it is safe to run
+# on a machine that hosts a live vault.
 #
 # Usage: deploy/smoke.sh [directory containing bitwizardd and bwz]
 set -euo pipefail
@@ -14,11 +15,13 @@ URL="http://127.0.0.1:$PORT"
 WORK="$(mktemp -d)"
 SERVER_PID=""
 
-cleanup() {
-	[ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
-	rm -rf "$WORK"
+stop_server() {
+	[ -n "$SERVER_PID" ] || return 0
+	kill "$SERVER_PID" 2>/dev/null || true
+	wait "$SERVER_PID" 2>/dev/null || true
+	SERVER_PID=""
 }
-trap cleanup EXIT
+trap 'stop_server; rm -rf "$WORK"' EXIT
 
 step() { printf '\n== %s\n' "$1"; }
 fail() { printf 'SMOKE TEST FAILED: %s\n' "$1" >&2; [ -f "$WORK/server.log" ] && tail -n 20 "$WORK/server.log" >&2; exit 1; }
@@ -36,16 +39,24 @@ http() {
 	exec 4>&-
 }
 
+# start_server NAME starts a server on a data directory of that name.
+start_server() {
+	"$BIN_DIR/bitwizardd" --listen "127.0.0.1:$PORT" --data-dir "$WORK/$1" 2>>"$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 1 100); do
+		(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && return
+		kill -0 "$SERVER_PID" 2>/dev/null || fail "server exited during start-up"
+		sleep 0.1
+	done
+	fail "server does not answer"
+}
+
 step "start a throwaway server on $URL"
-"$BIN_DIR/bitwizardd" --listen "127.0.0.1:$PORT" --data-dir "$WORK/data" 2>"$WORK/server.log" &
-SERVER_PID=$!
-for _ in $(seq 1 100); do
-	(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break
-	kill -0 "$SERVER_PID" 2>/dev/null || fail "server exited during start-up"
-	sleep 0.1
-done
+start_server data
 [ -s "$WORK/data/setup-token" ] || fail "server did not write a setup token"
-[ "$(stat -c %a "$WORK/data/setup-token")" = "600" ] || fail "setup token file is not private"
+for f in setup-token server.key; do
+	[ "$(stat -c %a "$WORK/data/$f")" = "600" ] || fail "$f is not private"
+done
 
 step "web vault"
 http GET /
@@ -60,6 +71,7 @@ http POST /api/v1/auth/login 'Origin: https://evil.example' 'Sec-Fetch-Site: cro
 grep -q '^HTTP/1.1 403' "$WORK/response" || fail "a request from another website was not refused"
 
 export BWZ_PASSWORD="smoke passphrase $RANDOM-$RANDOM-$RANDOM"
+export BWZ_FILE_PASSWORD="export passphrase $RANDOM-$RANDOM-$RANDOM"
 SECRET="smoke-canary-$RANDOM$RANDOM$RANDOM"
 
 step "create the account and sign in on two devices"
@@ -92,15 +104,36 @@ fi
 step "sessions"
 bwz laptop sessions | grep -c -E 'laptop|phone' | grep -qx 2 || fail "expected two sessions"
 
+step "back up, and test the file"
+bwz laptop backup --now --download "$WORK/backup.bitwizard"
+cmp "$WORK/backup.bitwizard" "$WORK"/data/backups/bitwizard-*.bitwizard || fail "the downloaded backup is not the one on the server"
+bwz spare recover "$WORK/backup.bitwizard" --check | grep "1 items, and 0 in the trash" || fail "the backup does not hold the vault"
+
 step "read the local copy while the server is down"
-kill "$SERVER_PID" && wait "$SERVER_PID" 2>/dev/null || true
-SERVER_PID=""
+stop_server
 [ "$(bwz laptop get "Smoke Login" --field username 2>/dev/null)" = "smoke-user" ] || fail "offline read failed"
 
-step "no plaintext in the server's files"
-grep -a -l -e "$SECRET" -e "$generated" -e "smoke-user" -e "Smoke Login" "$WORK"/data/* "$WORK/server.log" 2>/dev/null \
+step "recover on a new server, from the backup and the master password alone"
+start_server recovered
+bwz spare recover "$WORK/backup.bitwizard" --server "$URL" --setup-token-file "$WORK/recovered/setup-token"
+bwz spare login --server "$URL" --email smoke@example.com --device spare
+[ "$(bwz spare get "Smoke Login" --field password)" = "$SECRET" ] || fail "the recovered vault holds a different password"
+
+step "export and import"
+bwz spare export --out "$WORK/export.bitwizard"
+bwz spare import "$WORK/export.bitwizard" | grep "1 left out" || fail "an item was imported although the vault has it"
+bwz spare rm "Smoke Login" --purge
+bwz spare import "$WORK/export.bitwizard"
+[ "$(bwz spare get "Smoke Login" --field password)" = "$SECRET" ] || fail "the imported item holds a different password"
+stop_server
+
+step "no plaintext in the servers' files, the backup or the export"
+files=("$WORK/data" "$WORK/recovered" "$WORK/server.log" "$WORK/backup.bitwizard" "$WORK/export.bitwizard")
+grep -a -r -l -e "$SECRET" -e "$generated" -e "smoke-user" -e "Smoke Login" "${files[@]}" \
 	&& fail "plaintext found in the files listed above"
-grep -a -q -F "$BWZ_PASSWORD" "$WORK"/data/* "$WORK/server.log" && fail "master password found in the server's files"
-grep -a -q "smoke@example.com" "$WORK/data/bitwizard.db" || fail "control check failed: database was not scanned"
+grep -a -r -l -F -e "$BWZ_PASSWORD" -e "$BWZ_FILE_PASSWORD" "${files[@]}" && fail "a password was found in the files listed above"
+for f in data/bitwizard.db recovered/bitwizard.db; do
+	grep -a -q "smoke@example.com" "$WORK/$f" || fail "control check failed: $f was not scanned"
+done
 
 printf '\nSMOKE TEST PASSED (%s, %s)\n' "$("$BIN_DIR/bitwizardd" --version)" "$(uname -sm)"

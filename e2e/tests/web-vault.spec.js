@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, createAccount, signIn, unlock, toList, openItem, addLogin, revealed, email, master } from './helpers.js';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
-  await page.goto(server.url);
+  await visit(page, server);
   const submit = page.getByRole('button', { name: 'Buat akun' });
   await page.getByLabel('Token setup').fill('salah');
   await page.getByLabel('Email').fill(email);
@@ -193,13 +193,22 @@ test('nothing readable leaves the browser or reaches the server', async ({ page,
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await unlock(page);
   await expect(page.getByRole('heading', { name: canary.name })).toBeVisible();
+  await openAccount(page, 'Impor');
+  const imported = 'canary-impor-87';
+  await page.getByLabel('File').setInputFiles({ name: 'sandi.csv', mimeType: 'text/csv', buffer: Buffer.from(`name,url,username,password,note\nX,,,${imported},\n`) });
+  await page.getByRole('button', { name: 'Impor 1 item' }).click();
+  await expect(page.getByText('1 item sudah masuk ke vault.')).toBeVisible();
+  await openAccount(page, 'Backup');
+  await page.getByRole('button', { name: 'Backup sekarang' }).click();
+  await expect(page.getByText('Backup tersimpan di server.')).toBeVisible();
   await server.stop();
 
   const traffic = sent.join('\n');
   const stored = server.leftovers();
   expect(traffic).toContain(email); // proves that both places were really searched
   expect(stored).toContain(email);
-  for (const secret of [master, encodeURIComponent(master), ...Object.values(canary)]) {
+  expect(stored).toContain('"format":"bitwizard-backup"');
+  for (const secret of [master, encodeURIComponent(master), imported, ...Object.values(canary)]) {
     expect(traffic).not.toContain(secret);
     expect(stored).not.toContain(secret);
   }
@@ -296,12 +305,13 @@ test('manages devices and changes the master password', async ({ page, server })
   await createAccount(page, server);
   await addLogin(page, { name: 'Tetap ada', password: 'isi-lama' });
   await server.cli('login', '--server', server.url, '--email', email, '--device', 'terminal');
-  await page.getByRole('link', { name: 'Akun' }).click();
+  await openAccount(page, 'Perangkat');
   await page.getByRole('listitem').filter({ hasText: 'terminal' }).getByRole('button', { name: 'Keluarkan' }).click();
   await expect(page.getByText('terminal sudah dikeluarkan.')).toBeVisible();
   await expect(server.cli('sync')).rejects.toThrow(/expired or was revoked/);
 
   const next = 'sepeda ungu melompati awan';
+  await openAccount(page, 'Master password');
   await page.getByLabel('Sekarang').fill('bukan ini');
   await page.getByLabel('Yang baru').fill(next);
   await page.getByLabel('Ulangi').fill(next);

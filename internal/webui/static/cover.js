@@ -1,7 +1,6 @@
 // The closed book: what is shown while there is no unlocked vault on this page.
-import { h, field, busy } from './dom.js';
-import { explain } from './messages.js';
-import { revealToggle } from './secrets.js';
+import { h, field, formatTime } from './dom.js';
+import { codeField, fileField, form, insistSame, passwordField, textField } from './forms.js';
 
 const icon = new URL('./icon.svg', import.meta.url).href;
 
@@ -12,29 +11,6 @@ function cover(app, content) {
         h('h1', {}, h('img', { src: icon, alt: '', width: 40, height: 40 }), 'BitWizard'),
         content)));
   app.root.querySelector('input')?.focus();
-}
-
-function passwordField(label, options) {
-  const { row, input } = field(label, { type: 'password', required: true, spellcheck: 'false', autocapitalize: 'off' }, options);
-  const { button, set } = revealToggle(input);
-  row.querySelector('.control').insertBefore(button, input.nextSibling);
-  return { row, input, reveal: set };
-}
-
-function form(app, { fields, submit, working, action, errors, extra }) {
-  const problem = h('p', { class: 'problem', role: 'alert', hidden: true });
-  const button = h('button', { class: 'solid' }, submit);
-  return h('form', {
-    onsubmit(event) {
-      event.preventDefault();
-      problem.hidden = true;
-      busy(button, working, action, (err) => {
-        if (err.code === 'reset') return;
-        problem.textContent = explain(err, errors);
-        problem.hidden = false;
-      });
-    },
-  }, fields, problem, h('div', { class: 'actions' }, button, extra));
 }
 
 export function loadingScreen(app) {
@@ -48,9 +24,12 @@ export function failureScreen(app, text, action, retry) {
   ]);
 }
 
+const tokenField = () => textField('Token setup',
+  { hint: 'Isi file setup-token di direktori data server, biasanya /var/lib/bitwizard/setup-token.' });
+const wrongToken = { unauthorized: 'Token setup salah. Salin lagi dari server.' };
+
 export function setupScreen(app) {
-  const token = field('Token setup', { required: true, spellcheck: 'false', autocapitalize: 'off' },
-    { hint: 'Isi file setup-token di direktori data server, biasanya /var/lib/bitwizard/setup-token.' });
+  const token = tokenField();
   const email = field('Email', { type: 'email', required: true }, { hint: 'Hanya dipakai sebagai nama akun.' });
   const password = passwordField('Master password');
   const repeat = passwordField('Ulangi');
@@ -73,21 +52,47 @@ export function setupScreen(app) {
 
   cover(app, [
     h('p', { class: 'lead' }, 'Server ini belum punya akun. Buat satu akun untuk dirimu sendiri.'),
-    form(app, {
+    form({
       fields: [
         token.row, email.row, password.row, repeat.row,
         h('p', { class: 'warning' }, 'Master password yang terlupa tidak bisa dipulihkan oleh siapa pun. Simpan catatannya di tempat aman, di luar komputer.'),
       ],
-      submit: 'Buat akun', working: 'Membuat akun\u2026', extra: suggest,
-      errors: { unauthorized: 'Token setup salah. Salin lagi dari server.' },
+      submit: 'Buat akun', working: 'Membuat akun\u2026', extra: suggest, errors: wrongToken,
       async action() {
-        if (password.input.value !== repeat.input.value) {
-          throw Object.assign(new Error(), { code: 'mismatch' });
-        }
+        insistSame(password.input, repeat.input);
         const credentials = { email: email.input.value, password: password.input.value };
         await app.vault.call('setup', { ...credentials, token: token.input.value });
         await app.vault.call('login', { ...credentials, device: app.device });
         await app.open();
+      },
+    }),
+    h('p', { class: 'aside' }, 'Pindah dari server lama? ',
+      h('button', { type: 'button', class: 'quiet', onclick: () => recoverScreen(app) }, 'Pulihkan dari backup')),
+  ]);
+}
+
+/** Sets up a new server from the backup of an old one. */
+export function recoverScreen(app) {
+  const token = tokenField();
+  const file = fileField('File backup', { hint: 'Yang terbaru dari folder BitWizard Backup di Google Drive.' });
+  const password = passwordField('Master password', { hint: 'Yang berlaku saat backup itu dibuat.' });
+  // Two servers on one connection would overwrite each other's backup of the day.
+  const drive = h('input', { type: 'checkbox', checked: true });
+  cover(app, [
+    h('p', { class: 'lead' }, 'Backup dibuka di browser ini. Master password tidak dikirim ke server.'),
+    form({
+      fields: [token.row, file.row, password.row,
+        h('div', {}, h('label', { class: 'check' }, drive, 'Teruskan backup ke Google Drive'),
+          h('p', { class: 'hint' }, 'Hilangkan centangnya kalau ini hanya latihan dan server yang lama masih berjalan.'))],
+      submit: 'Pulihkan', working: 'Memulihkan\u2026',
+      errors: { ...wrongToken, wrong_password: 'Master password tidak cocok dengan backup ini, atau filenya rusak.', file_unknown: 'Ini bukan file backup BitWizard.' },
+      extra: h('button', { type: 'button', class: 'plain', onclick: () => setupScreen(app) }, 'Batal'),
+      async action() {
+        const backup = await app.vault.call('recover', {
+          file: await file.input.files[0].text(), password: password.input.value, token: token.input.value, with_drive: drive.checked,
+        });
+        app.email = backup.email;
+        loginScreen(app, `Backup ${formatTime(backup.created_at)} sudah dipulihkan: ${backup.items} item. Masuk untuk membukanya.`);
       },
     }),
   ]);
@@ -96,18 +101,38 @@ export function setupScreen(app) {
 export function loginScreen(app, message) {
   const email = field('Email', { type: 'email', required: true, value: app.email });
   const password = passwordField('Master password');
+  const login = async (code) => {
+    await app.vault.call('login', { email: email.input.value, password: password.input.value, code, device: app.device });
+    await app.open();
+    if (code) await app.warnAboutRecoveryCodes(code);
+  };
   cover(app, [
     message && h('p', { class: 'lead' }, message),
-    form(app, {
+    form({
       fields: [email.row, password.row], submit: 'Masuk', working: 'Memeriksa\u2026',
       errors: { unauthorized: 'Email atau master password salah.' },
       async action() {
-        await app.vault.call('login', { email: email.input.value, password: password.input.value, device: app.device });
-        await app.open();
+        try {
+          await login();
+        } catch (err) {
+          if (err.code !== 'totp_required') throw err;
+          codeScreen(app, login);
+        }
       },
     }),
   ]);
   if (app.email) password.input.focus();
+}
+
+/** The second step of signing in. */
+function codeScreen(app, login) {
+  const code = codeField('Kode verifikasi', { hint: 'Enam angka dari aplikasi autentikator, atau salah satu kode pemulihan.' });
+  code.input.removeAttribute('inputmode'); // recovery codes have letters
+  cover(app, form({
+    fields: [code.row], submit: 'Lanjutkan', working: 'Memeriksa\u2026',
+    action: () => login(code.input.value),
+    extra: h('button', { type: 'button', class: 'plain', onclick: () => loginScreen(app) }, 'Batal'),
+  }));
 }
 
 export function unlockScreen(app, message) {
@@ -115,7 +140,7 @@ export function unlockScreen(app, message) {
   cover(app, [
     h('p', { class: 'lead' }, message ?? 'Vault terkunci.'),
     h('p', { class: 'owner' }, app.email),
-    form(app, {
+    form({
       fields: [password.row], submit: 'Buka kunci', working: 'Membuka\u2026',
       async action() {
         await app.resumed();

@@ -1,5 +1,6 @@
 import { spawn, execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +19,9 @@ const freePort = () => new Promise((resolve) => {
 });
 
 /** A real server on an empty data directory. */
-class Server {
+export class Server {
+  env = {};
+
   constructor(port) {
     this.port = port;
     this.url = `http://127.0.0.1:${port}`;
@@ -26,11 +29,25 @@ class Server {
     this.log = '';
   }
 
+  /** Another server next to the one that every test gets. Call dispose at the end. */
+  static async another(env = {}) {
+    const server = Object.assign(new Server(await freePort()), { env });
+    await server.start();
+    return server;
+  }
+
+  async dispose() {
+    await this.stop();
+    rmSync(this.home, { recursive: true, force: true });
+  }
+
   get data() { return join(this.home, 'data'); }
   get token() { return readFileSync(join(this.data, 'setup-token'), 'utf8').trim(); }
 
-  async start() {
-    this.process = spawn(join(bin, 'bitwizardd'), ['--listen', `127.0.0.1:${this.port}`, '--data-dir', this.data], { stdio: ['ignore', 'ignore', 'pipe'] });
+  async start(env = this.env) {
+    this.env = env;
+    this.process = spawn(join(bin, 'bitwizardd'), ['--listen', `127.0.0.1:${this.port}`, '--data-dir', this.data],
+      { stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, ...env } });
     this.process.stderr.on('data', (chunk) => { this.log += chunk; });
     for (let i = 0; i < 200; i++) {
       if (await fetch(`${this.url}/healthz`).then((r) => r.ok, () => false)) return;
@@ -55,11 +72,27 @@ class Server {
     return stdout.trim();
   }
 
+  /** Starts the server again with other settings. */
+  async restart(env) {
+    await this.stop();
+    await this.start(env);
+  }
+
   /** Everything the server has on disk, plus its log. */
   leftovers() {
-    const files = existsSync(this.data) ? readdirSync(this.data).map((f) => readFileSync(join(this.data, f), 'latin1')) : [];
-    return files.join('\n') + this.log;
+    const files = existsSync(this.data) ? readdirSync(this.data, { recursive: true }).map((f) => join(this.data, f)) : [];
+    return files.filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, 'latin1')).join('\n') + this.log;
   }
+}
+
+/** What an authenticator app shows for a key. ahead asks for a later code; none works twice. */
+export function totp(key, ahead = 0) {
+  const bits = [...key.replace(/\s/g, '')].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const secret = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + ahead));
+  const mac = createHmac('sha1', secret).update(counter).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
 /**
@@ -68,11 +101,9 @@ class Server {
  */
 export const test = base.extend({
   server: async ({}, use) => {
-    const server = new Server(await freePort());
-    await server.start();
+    const server = await Server.another();
     await use(server);
-    await server.stop();
-    rmSync(server.home, { recursive: true, force: true });
+    await server.dispose();
   },
 
   page: async ({ page, server }, use) => {
@@ -92,15 +123,27 @@ export function watch(page, server) {
     }
   });
   page.on('request', (request) => {
-    if (!request.url().startsWith(`${server.url}/`)) complaints.push(`request to ${request.url()}`);
+    // Saving a file goes through an address inside the browser.
+    if (!request.url().startsWith(`${server.url}/`) && !request.url().startsWith(`blob:${server.url}/`)) complaints.push(`request to ${request.url()}`);
   });
   return complaints;
 }
 
 export { expect };
 
+/**
+ * Opens the vault in a new page. Its Cross-Origin-Opener-Policy moves it to a process of
+ * its own, and every now and then Playwright's Firefox misses that: the vault is on the
+ * screen, but Playwright still sees the empty page from before. A second try works,
+ * because the page has moved by then. (A bare page with only that header does the same.)
+ */
+export async function visit(page, { url }) {
+  if (test.info().project.use.defaultBrowserType !== 'firefox') await page.goto(url);
+  else await page.goto(url, { timeout: 5000 }).catch(() => page.goto(url));
+}
+
 export async function createAccount(page, server) {
-  await page.goto(server.url);
+  await visit(page, server);
   await page.getByLabel('Token setup').fill(server.token);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(master);
@@ -110,7 +153,7 @@ export async function createAccount(page, server) {
 }
 
 export async function signIn(page, server, password = master) {
-  await page.goto(server.url);
+  await visit(page, server);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(password);
   await page.getByRole('button', { name: 'Masuk' }).click();
@@ -146,6 +189,14 @@ export async function addLogin(page, { name, username = '', password = '', site 
   await page.getByLabel('Catatan', { exact: true }).fill(notes);
   await page.getByRole('button', { name: 'Simpan item' }).click();
   await expect(page.getByRole('heading', { name })).toBeVisible();
+}
+
+/** Opens one of the pages behind Akun, for example 'Backup'. */
+export async function openAccount(page, part) {
+  await page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Akun' }).click();
+  await expect(page.getByRole('heading', { name: 'Akun' })).toBeVisible();
+  await page.getByRole('region', { name: 'Isi' }).getByRole('link', { name: part }).click();
+  await expect(page.getByRole('link', { name: 'Kembali ke akun' })).toBeVisible();
 }
 
 /** The revealed password as plain text. */

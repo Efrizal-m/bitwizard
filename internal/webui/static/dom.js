@@ -32,9 +32,11 @@ export function field(label, props = {}, { hint, tag = 'input' } = {}) {
 
 const dateTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
 const dateOnly = new Intl.DateTimeFormat('id-ID', { dateStyle: 'long' });
+const dayOnly = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' });
 
 export const formatTime = (ms) => dateTime.format(new Date(ms));
 export const formatDate = (ms) => dateOnly.format(new Date(ms));
+export const formatDay = (ms) => dayOnly.format(new Date(ms));
 
 /**
  * Runs an async action from a button or form: disables the submitter while it runs and

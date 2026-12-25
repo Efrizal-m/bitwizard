@@ -29,6 +29,11 @@ ikut di-build.
   dibaca skrip mana pun. Lewat HTTPS, cookie itu juga `Secure` dan berawalan `__Host-`.
 - **Penyimpanan browser** (localStorage, IndexedDB) tidak dipakai. Setelah halaman dimuat ulang, vault
   diambil lagi dari server dan master password diminta kembali.
+- **File impor, ekspor, dan backup** dibuka dan ditulis di worker. Server hanya menerima item yang sudah
+  dienkripsi. Pengecualiannya pemulihan: isi backup dikirim ke server baru setelah dibuka, tetapi isinya
+  sama dengan yang memang disimpan server, yaitu item yang masih terenkripsi.
+- **Kunci backup** diserahkan browser ke server saat master password diketik. Kunci itu hanya bisa
+  membuka file backup, bukan vault di dalamnya. Lihat [crypto-spec.md](crypto-spec.md).
 
 ## Kapan vault terkunci
 
@@ -47,6 +52,8 @@ clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari brow
   Trusted Types, aturan itu juga dipaksakan oleh browser.
 - Hanya alamat `http` dan `https` yang menjadi tautan.
 - Server menolak permintaan yang mengubah data bila berasal dari situs lain.
+- Master password diminta lagi untuk mengubah verifikasi dua langkah, menghubungkan atau memutuskan
+  Google Drive, dan mengekspor. Halaman yang ditinggal terbuka tidak cukup untuk itu.
 
 ## Batasan
 
@@ -55,7 +62,8 @@ clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari brow
   punya kelemahan ini karena dipasang terpisah dari server.
 - String JavaScript tidak bisa dihapus paksa dari memori. Master password dan rahasia yang sempat
   ditampilkan bisa tertinggal di memori halaman sampai browser membersihkannya.
-- Kode TOTP enam angka belum ditampilkan, hanya secret-nya yang disimpan.
+- Kode TOTP enam angka untuk akun di dalam vault belum ditampilkan, hanya secret-nya yang disimpan.
+- Peringatan backup yang gagal hanya tampil di dalam aplikasi. Belum ada email atau notifikasi.
 - Vault belum bisa dibuka tanpa koneksi ke server.
 
 ## Pengujian
@@ -68,4 +76,5 @@ cd e2e && npm ci && npx playwright install && npx playwright test
 Tes menjalankan server sungguhan dengan direktori data kosong, dalam ukuran laptop dan HP. CI
 menjalankannya di Chromium, Firefox, dan WebKit. Untuk satu mesin saja: `BROWSERS=chromium npx playwright test`.
 Tes langsung gagal bila halaman memuat sesuatu dari luar server, melanggar Content-Security-Policy,
-atau memunculkan error skrip.
+atau memunculkan error skrip. Google diperankan oleh server tiruan (`e2e/tests/google.js`), dan Tailscale
+oleh proxy HTTPS yang mengirim header yang sama.

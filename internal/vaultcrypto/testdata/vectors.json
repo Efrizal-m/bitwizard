@@ -9,6 +9,7 @@
    "threads": 1,
    "auth": "3c9029d96a322e84cf42ac593954c2cbe33e9651f64216531db744ea622cd5f2",
    "kek": "98d248b770cc6d6cc6194f093663539978398f04572c91da703679a8f88339d9",
+   "backup": "b6b0af8675f6ce418333b79692066b37f5a08fe9e2f5ff6d07d265630da40b31",
    "auth_hash": "d50a340a400851357636033d17a2d1057ebd1e4fa12b385a07a1e0216e3324ec"
   },
   {
@@ -20,6 +21,7 @@
    "threads": 4,
    "auth": "e873ae5368d43fad1e242a27dd3fc3b8b0ab0922c0fb65a63ca6c3d48eec4979",
    "kek": "2cf1d8835edfabd2553ada3bea5689a12daea9302a779175e3df2bb917440af3",
+   "backup": "e5f556d72f0253667a793a005e8b3b61422a3d188588f7f0ea934d753f0548ab",
    "auth_hash": "9949ec5455059bc46df2ea22e0ac5dd9704a7fcf5a5371d113bbca0692645b0a"
   },
   {
@@ -31,6 +33,7 @@
    "threads": 2,
    "auth": "2b5f3848d398511529b2c4444ec641f939346f2d43a11f296b0e2ce07a01a028",
    "kek": "76d25745df44667702a0cffdd37e0ee9329b589cb501acb7d197709d9c1cbdce",
+   "backup": "a0de4080b44f8fcf718a60763bdcffa0f9819c5fea80c24e669f72f300888ca7",
    "auth_hash": "10a9fb5b9cf17ff89dff9a50bed61eac3cbe54c6e015958734d3a8b6d55a7861"
   }
  ],
@@ -75,5 +78,19 @@
   "document": "{\"v\":1,\"type\":\"login\",\"name\":\"Contoh\",\"username\":\"budi\",\"password\":\"s3cr3t\"}",
   "padded_len": 256,
   "envelope": "01d5a8c01ea5fa0f49c3840889be8ebc0c135e08fe9163fc94da95fde7954d7c0ca00c5d3465e9777f2e2923be042f0cc10f6f50105c361d6dbd8bf357134138a8a0afd2535057a9275c96673c36e82ef855bf72a1bc3aaf33e747bd255c933755ec5ccca0f8a6a98ad7bff1fcc784d95096f5bc371ff7a559439a95aef032d6b1d24de0b0a909be69d33d70873646cec97b253bf7d1926aaa0e9a4cbda83c2ba3b92477946d319607bafac6ad38de2ac7def06089f2a55788bd0d8b3691978d9366daf5b11fe931cfafe65a961f14e0af7df4b4361eaf8dd30c9c5ab3c9eef384090ef844c051d28e9d33fe5b98a92da073b41ea24f89a3b91af546d1d01402a1f4c1245aaec3b73218f6baca913749796a52d9031d4f0f52c36a0e7da898717752458280f50e688c"
- }
+ },
+ "files": [
+  {
+   "password": "sepeda ungu melompati awan",
+   "nonce": "9501836878b70f3f7f1c822b62d7ef5a33fc9158701e3aa9",
+   "content": "{\"pesan\":\"isi file\"}                                                                                                                                                                                                                                            ",
+   "file": "{\"format\":\"bitwizard-backup\",\"version\":1,\"created_at\":1766631600000,\"kdf\":{\"alg\":\"argon2id\",\"mem_kib\":19456,\"time\":2,\"threads\":1,\"salt\":\"mSlaPchi84bv2BzysvfR3Q==\"}}\nAZUBg2h4tw8/fxyCK2LX71oz/JFYcB46qeyFHAGCi+XE86sMuV8hPBClSeTZZLSnWcK3FEzahZWSz05rvea4tFSMqNO2iVJHshJn/pweMgm9q8W74u76t4s5lj+xZ6qOcRoja4cXfSw5y9MKYOg8cWGlkSGa9l+PEsZtHmZLHZQXkriZbhhwutmlHDsLWyeVTR6MRGIdpWQ3HL2q3tyunDTPeRW1t6FZG9JIvAFX6cF6aL6UA3nF4MaC4oaSOxXgDHze8JXZxZezCxbmlJjgCNDQo/ktMDE7GdyqU5P/ccuGTbq/Zv79BYm3bJClChRjEQDP3NltWct9DWwsTyy0OeghoJqcDHx56tozfyOk4OC5/VT0VcO33dtFr3CPZsFFqcU3woyVrBoO\n"
+  },
+  {
+   "password": "sepeda ungu melompati awan",
+   "nonce": "d1c186d12b930ae612c5ba317f32e974e32c8d4647e494b7",
+   "content": "{\"pesan\":\"isi file\"}                                                                                                                                                                                                                                            ",
+   "file": "{\"format\":\"bitwizard-export\",\"version\":1,\"created_at\":1766631600000,\"kdf\":{\"alg\":\"argon2id\",\"mem_kib\":19456,\"time\":2,\"threads\":1,\"salt\":\"JOQ0HKzTMrsdY0ERxLzGRw==\"}}\nAdHBhtErkwrmEsW6MX8y6XTjLI1GR+SUt0LRG9tPXiNjSWj58aY41kRjB9uib/47pJbunyWiXfE7bOOWWZP488scWBJ8lsXY9RrmK8FgrnYauki9JI0DwugPvGLHlMraic0d/6j7EJIDwQXhZyu2e82neIE+i6nZK8bsDM3h+SHcANzHkBTTiTdKCB5KK03KUjedXq7OqsrJ4haaBWS4dx2UOt4cx2EOkt44k2mVD6csu+4zXF5auTAPQHffUMQq/37bhfgqAINbY53otOdlkZmN3lAd5XEZAB2McgZqbTVapI/ewqMSEBywOish38B2HgnGd4Yt6kNPSR3OJuY6nHkVMsb7rmI8KxhLJ1kB/C/ni5MvNI0mhCBd4sNGrmBnSP9mgsEjuVt4\n"
+  }
+ ]
 }

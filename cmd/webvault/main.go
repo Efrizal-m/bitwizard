@@ -19,6 +19,7 @@ import (
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/client"
+	"github.com/Efrizal-m/bitwizard/internal/totp"
 )
 
 // core holds the signed-in vault. Calls are handled one at a time.
@@ -26,6 +27,8 @@ type core struct {
 	mu    sync.Mutex
 	api   *client.API
 	vault *client.Vault
+	// pending is a file that has been read and shown to the user, and not imported yet.
+	pending *client.Import
 }
 
 // Codes for failures that do not come from the server. The page translates codes into
@@ -54,8 +57,11 @@ type weakPassword struct{ error }
 
 func classify(err error) *failure {
 	var ae *client.APIError
+	var fe *client.FileError
 	var weak weakPassword
 	switch {
+	case errors.As(err, &fe):
+		return &failure{Code: fe.Code, Message: err.Error()}
 	case errors.As(err, &ae):
 		return &failure{Code: ae.Code, Message: ae.Message, RetryAfter: ae.RetryAfter}
 	case errors.As(err, &weak):
@@ -113,15 +119,95 @@ func (c *core) list() (*list, error) {
 
 // args is the union of every method's parameters.
 type args struct {
-	Email    string             `json:"email"`
-	Password string             `json:"password"`
-	Next     string             `json:"next"`
-	Token    string             `json:"token"`
-	Device   string             `json:"device"`
-	ID       string             `json:"id"`
-	Item     client.ItemData    `json:"item"`
-	Options  *client.GenOptions `json:"options"`
-	Words    int                `json:"words"`
+	Email        string             `json:"email"`
+	Password     string             `json:"password"`
+	Next         string             `json:"next"`
+	Code         string             `json:"code"`
+	Token        string             `json:"token"`
+	Device       string             `json:"device"`
+	ID           string             `json:"id"`
+	Item         client.ItemData    `json:"item"`
+	Options      *client.GenOptions `json:"options"`
+	Words        int                `json:"words"`
+	Secret       []byte             `json:"secret"`
+	ClientID     string             `json:"client_id"`
+	ClientSecret string             `json:"client_secret"`
+	File         string             `json:"file"`
+	WithDrive    bool               `json:"with_drive"`
+}
+
+// twoFactorSecret is a new secret in the forms that the page shows it in.
+type twoFactorSecret struct {
+	Secret []byte   `json:"secret"`
+	Text   string   `json:"text"`
+	URL    string   `json:"url"`
+	QR     []string `json:"qr"` // rows of 0 and 1
+}
+
+func (c *core) newTwoFactorSecret() (*twoFactorSecret, error) {
+	secret, url := c.vault.NewTwoFactorSecret()
+	rows, err := client.QRCode(url)
+	if err != nil {
+		return nil, err
+	}
+	out := &twoFactorSecret{Secret: secret, Text: totp.Encode(secret), URL: url}
+	for _, row := range rows {
+		line := make([]byte, len(row))
+		for x, dark := range row {
+			line[x] = '0'
+			if dark {
+				line[x] = '1'
+			}
+		}
+		out.QR = append(out.QR, string(line))
+	}
+	return out, nil
+}
+
+// backupInfo tells what is in a backup file.
+type backupInfo struct {
+	Email     string `json:"email"`
+	CreatedAt int64  `json:"created_at"`
+	Items     int    `json:"items"`
+	Trashed   int    `json:"trashed"`
+	Broken    int    `json:"broken"`
+}
+
+func describe(b *client.Backup) backupInfo {
+	return backupInfo{Email: b.Snapshot.Account.Email, CreatedAt: b.Snapshot.CreatedAt, Items: b.Items, Trashed: b.Trashed, Broken: b.Broken}
+}
+
+// exported is an export, ready to be saved.
+type exported struct {
+	Content string `json:"content"`
+	Items   int    `json:"items"`
+	Broken  int    `json:"broken"`
+}
+
+// export writes the vault to a file. Without a password for the file it is readable.
+func (c *core) export(ctx context.Context, password, filePassword string) (*exported, error) {
+	if err := c.vault.CheckPassword(password); err != nil {
+		return nil, err
+	}
+	var out *client.Export
+	var err error
+	if filePassword != "" {
+		if err := client.CheckMasterPassword(filePassword); err != nil {
+			return nil, weakPassword{err}
+		}
+		out, err = c.vault.Export(filePassword)
+	} else {
+		out, err = c.vault.ExportPlain()
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A session that was revoked gets nothing. A server that is down must not keep the
+	// owner from saving what is on the screen.
+	if err := c.vault.ReportExport(ctx, filePassword != ""); err != nil && !client.IsUnreachable(err) {
+		return nil, err
+	}
+	return &exported{Content: string(out.Data), Items: out.Items, Broken: out.Broken}, nil
 }
 
 func (c *core) call(ctx context.Context, method string, a args) (any, error) {
@@ -140,8 +226,20 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, weakPassword{err}
 		}
 		return nil, client.Setup(ctx, c.api, a.Email, a.Password, a.Token)
+	case "checkBackup":
+		b, err := client.OpenBackup([]byte(a.File), a.Password)
+		if err != nil {
+			return nil, err
+		}
+		return describe(b), nil
+	case "recover":
+		b, err := client.OpenBackup([]byte(a.File), a.Password)
+		if err != nil {
+			return nil, err
+		}
+		return describe(b), client.Recover(ctx, c.api, b, a.Token, a.WithDrive)
 	case "login":
-		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.Device)
+		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.Code, a.Device)
 		if err != nil {
 			return nil, err
 		}
@@ -196,6 +294,48 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, weakPassword{err}
 		}
 		return nil, v.ChangePassword(ctx, a.Password, a.Next)
+	case "twoFactor":
+		return c.api.TwoFactor(ctx)
+	case "newTwoFactorSecret":
+		return c.newTwoFactorSecret()
+	case "enableTwoFactor":
+		return v.EnableTwoFactor(ctx, a.Password, a.Secret, a.Code)
+	case "disableTwoFactor":
+		return nil, v.DisableTwoFactor(ctx, a.Password, a.Code)
+	case "newRecoveryCodes":
+		return v.NewRecoveryCodes(ctx, a.Password, a.Code)
+	case "backup":
+		return c.api.Backup(ctx)
+	case "backupNow":
+		return c.api.BackupNow(ctx)
+	case "latestBackup":
+		return c.api.LatestBackup(ctx)
+	case "connectDrive":
+		return v.ConnectDrive(ctx, a.Password, a.ClientID, a.ClientSecret)
+	case "disconnectDrive":
+		return nil, v.DisconnectDrive(ctx, a.Password)
+	case "readImport":
+		c.pending = nil
+		// Only an up-to-date vault can tell what is new. This matters most for a second
+		// attempt, when the first one was stored but its answer got lost.
+		if err := c.sync(ctx); err != nil {
+			return nil, err
+		}
+		im, err := v.ReadImport([]byte(a.File), a.Password)
+		if err != nil {
+			return nil, err
+		}
+		c.pending = im
+		return im, nil
+	case "import":
+		if c.pending == nil {
+			return nil, errors.New("no file has been read")
+		}
+		im := c.pending
+		c.pending = nil
+		return v.Import(ctx, im)
+	case "export":
+		return c.export(ctx, a.Password, a.Next)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

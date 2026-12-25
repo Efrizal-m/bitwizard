@@ -13,7 +13,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M0 | Paket kripto, spesifikasi format, test vector dari implementasi referensi terpisah | Selesai |
 | M1 | Server API, penyimpanan SQLite, pustaka klien, CLI `bwz` | Selesai |
 | M2 | Web vault untuk laptop dan HP | Selesai |
-| M3 | 2FA TOTP, impor dan ekspor, backup otomatis, TLS atau VPN | Belum |
+| M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi browser | Belum |
 
 Yang sudah berjalan:
@@ -27,11 +27,18 @@ Yang sudah berjalan:
 - Ganti master password tanpa mengenkripsi ulang item, dengan pencabutan semua sesi lain.
 - Pembatasan percobaan login dengan jeda yang makin panjang, dan log peristiwa keamanan.
 - Salinan vault terenkripsi di perangkat, sehingga CLI tetap bisa membaca saat server mati.
+- Backup terenkripsi setiap hari, paling lambat satu jam setelah ada perubahan, di server dan di Google
+  Drive milik sendiri. Server baru bisa dipulihkan hanya dengan satu file dan master password.
+- Verifikasi dua langkah dengan aplikasi autentikator dan kode pemulihan sekali pakai.
+- Impor dari Bitwarden, Chrome, Edge, Firefox, dan Safari tanpa menggandakan item. Ekspor ke file
+  terenkripsi atau ke format Bitwarden.
+- Akses dari HP lewat Tailscale dengan HTTPS, tanpa membuka port ke internet.
 
 ## Cara kerja keamanannya
 
-- Master password diolah di klien dengan Argon2id menjadi dua kunci terpisah: kunci autentikasi
-  yang dikirim ke server, dan kunci pembungkus yang tidak pernah dikirim.
+- Master password diolah di klien dengan Argon2id menjadi tiga kunci terpisah. Kunci autentikasi dan
+  kunci backup diserahkan ke server, sedangkan kunci pembungkus tidak pernah dikirim. Kunci backup hanya
+  membuka file backup, bukan vault di dalamnya.
 - Kunci pembungkus membuka vault key acak, dan vault key mengenkripsi setiap item dengan
   XChaCha20-Poly1305. Ciphertext terikat pada ID akun dan ID item.
 - Server menyimpan hash kunci autentikasi, vault key yang terbungkus, dan ciphertext item. Nama
@@ -42,6 +49,12 @@ Yang sudah berjalan:
 - Master password yang terlupa tidak bisa dipulihkan. Ini disengaja.
 
 Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md) dan [docs/web-vault.md](docs/web-vault.md).
+
+## Panduan
+
+- [Tes dan deploy ke VPS](docs/deploy-vps.md)
+- [Backup ke Google Drive dan pemulihan](docs/backup.md)
+- [Memakai dari HP lewat Tailscale](docs/akses-hp.md)
 
 ## Mulai cepat
 
@@ -64,8 +77,9 @@ Hal yang sama lewat CLI:
 ./bin/bwz get Email --field password
 ```
 
-`bwz help` menampilkan semua perintah. Master password diminta di terminal tanpa ditampilkan.
-Untuk skrip, isi variabel lingkungan `BWZ_PASSWORD`.
+`bwz help` menampilkan semua perintah. Master password diminta di terminal tanpa ditampilkan. Supaya
+tidak ditanya di setiap perintah, jalankan `eval "$(bwz unlock)"`. Untuk skrip, isi variabel lingkungan
+`BWZ_PASSWORD`.
 
 Server menolak melayani HTTP polos di alamat selain loopback, dan CLI menolak mengirim ke server
 `http://` selain loopback. Keduanya bisa dilonggarkan dengan `--insecure-http` dan `--insecure`
@@ -82,10 +96,8 @@ cd e2e && npm ci && npx playwright test  # web vault di browser sungguhan
 ```
 
 Test end-to-end di `internal/client` menjalankan server, penyimpanan, dan klien yang sebenarnya,
-termasuk dua perangkat yang saling bertabrakan dan pemeriksaan bahwa plaintext, kunci, dan token
-tidak pernah muncul di file database maupun log server.
-
-Tes di VPS dan cara deploy dijelaskan di [docs/deploy-vps.md](docs/deploy-vps.md).
+termasuk dua perangkat yang saling bertabrakan, pemulihan di server kedua, dan pemeriksaan bahwa
+plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log server.
 
 ## Struktur repo
 
@@ -97,18 +109,22 @@ Tes di VPS dan cara deploy dijelaskan di [docs/deploy-vps.md](docs/deploy-vps.md
 | `internal/vaultcrypto` | Kripto sisi klien, tanpa I/O, bisa di-compile ke WebAssembly |
 | `internal/api` | Bentuk pesan JSON antara klien dan server |
 | `internal/store` | Penyimpanan SQLite dan migrasi skema |
-| `internal/server` | HTTP API, sesi, pembatasan login |
-| `internal/client` | Klien API, enkripsi item, generator, salinan lokal. Dipakai CLI dan web vault |
+| `internal/server` | HTTP API, sesi, pembatasan login, verifikasi dua langkah |
+| `internal/backup` | Backup terenkripsi, jadwalnya, dan Google Drive |
+| `internal/keyring` | Enkripsi rahasia yang harus bisa dibaca lagi oleh server |
+| `internal/totp` | Kode verifikasi enam angka (RFC 6238) |
+| `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI dan web vault |
 | `internal/webui` | Halaman web vault dan penyajiannya |
 | `e2e` | Tes browser dengan Playwright |
-| `deploy` | Unit systemd, skrip pasang, smoke test |
-| `docs` | Spesifikasi kripto, web vault, dan panduan VPS |
+| `deploy` | Unit systemd, skrip pasang, skrip Tailscale, smoke test |
+| `docs` | Panduan, spesifikasi kripto, dan halaman yang diwajibkan Google |
 
 ## Batasan saat ini
 
-- Belum ada 2FA, impor dan ekspor, maupun backup otomatis.
-- HP baru bisa mengakses server setelah VPN atau HTTPS disiapkan di M3.
-- CLI meminta master password di setiap perintah. Perintah `unlock` belum ada.
+- Belum ada ekstensi browser, jadi password disalin dengan tangan.
+- Web vault butuh koneksi ke server. Hanya CLI yang bisa membaca saat server mati.
+- Kegagalan backup diberitahukan di dalam aplikasi, belum lewat email atau notifikasi.
+- Passkey tidak bisa diimpor atau disimpan.
 - Kata-kata passphrase berbahasa Inggris, dari daftar kata EFF.
 - Driver SQLite yang dipakai adalah `github.com/ncruces/go-sqlite3` (pure Go, tanpa CGO). Kode
   hanya memakai `database/sql`, jadi driver bisa diganti tanpa mengubah logika.

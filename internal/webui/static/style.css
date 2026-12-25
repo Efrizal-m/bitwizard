@@ -104,10 +104,12 @@ button, .solid, .plain, .quiet {
 
 button:disabled { cursor: progress; opacity: 0.65; }
 .solid { background: var(--ink); color: var(--page); }
-.solid:hover { background: var(--pen); }
 .solid.danger { background: var(--danger); }
 .plain { box-shadow: inset 0 0 0 1px var(--ink-soft); }
-.plain:hover { box-shadow: inset 0 0 0 2px var(--ink); }
+@media (hover: hover) { /* on a touch screen the last button tapped would keep this look */
+  .solid:not(.danger):hover { background: var(--pen); }
+  .plain:not(.danger):hover { box-shadow: inset 0 0 0 2px var(--ink); }
+}
 .plain.danger { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
 .quiet { padding: 0 0.625rem; color: var(--pen); }
 .quiet:hover { text-decoration: underline; text-underline-offset: 0.2em; }
@@ -116,7 +118,7 @@ button:disabled { cursor: progress; opacity: 0.65; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 
 /* Written on the line: inputs have a rule underneath instead of a box around them. */
-.field input, .field textarea, .custom input:not([type="checkbox"]) {
+.field input, .field textarea, .custom input:not([type="checkbox"]), .custom textarea {
   width: 100%;
   min-width: 0;
   min-height: 2.75rem;
@@ -127,7 +129,7 @@ button:disabled { cursor: progress; opacity: 0.65; }
   padding: 0.5rem 0.25rem;
 }
 
-.field input:focus, .field textarea:focus, .custom input:not([type="checkbox"]):focus {
+.field input:focus, .field textarea:focus, .custom input:not([type="checkbox"]):focus, .custom textarea:focus {
   outline: none;
   border-bottom-color: var(--pen);
   background: var(--page-tint);
@@ -141,6 +143,8 @@ label, .label { font-weight: 600; }
 .control > input { flex: 1 1 10rem; }
 .control > .hint, .control > .maker, .control > textarea { flex: 1 0 100%; }
 .control.stack { flex-direction: column; align-items: flex-start; }
+
+input[type="file"]::file-selector-button { font: inherit; font-weight: 600; min-height: 2rem; margin-right: 0.75rem; padding: 0 0.75rem; border: 1px solid var(--ink-soft); border-radius: 4px; background: none; color: var(--ink); cursor: pointer; }
 
 .check { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; font-weight: 400; cursor: pointer; }
 input[type="checkbox"] { width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; accent-color: var(--pen); }
@@ -175,6 +179,7 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .plate form { display: grid; gap: 1.125rem; }
 .plate .field label { font-size: 0.9375rem; color: var(--ink-soft); }
 .owner { font-weight: 600; overflow-wrap: anywhere; }
+.aside { display: flex; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--rule); padding-top: 0.75rem; font-size: 0.9375rem; color: var(--ink-soft); }
 
 /* ---- the open book ---- */
 
@@ -234,7 +239,9 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .empty:not(:empty) { padding-block: 1.5rem; }
 .foot { flex: none; padding: 0.25rem 0.5rem 0.25rem calc(var(--margin-width) + 0.75rem); font-size: 0.875rem; color: var(--ink-soft); }
 .foot strong { color: var(--danger); }
-.foot button { min-height: 2rem; }
+.foot button, .foot a { min-height: 2rem; }
+.reminder { display: block; }
+.alert { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.25rem 0.25rem 0.25rem calc(var(--margin-width) + 0.75rem); border-bottom: 1px solid var(--rule); font-weight: 600; color: var(--danger); }
 
 /* Index tabs stick out from the edge of the page, one per letter in use. */
 .tabs { grid-area: tabs; display: flex; flex-direction: column; gap: 3px; min-height: 0; padding-top: 3.5rem; }
@@ -256,6 +263,7 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .value a { color: var(--pen); text-underline-offset: 0.2em; }
 .tools { flex: none; display: flex; margin-left: auto; }
 .notes { white-space: pre-wrap; }
+pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mask { letter-spacing: 0.2em; }
 
 /* A form shares the item page's ruling, so editing does not move anything around. */
@@ -268,6 +276,7 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .sheet > .problem, .sheet > .actions { margin-top: 1.5rem; }
 .problem .actions { margin-top: 0.75rem; }
 .custom { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto auto; align-items: center; gap: 0.25rem 0.75rem; }
+.custom textarea { grid-column: 1 / -1; }
 .extra { width: 100%; }
 
 .maker summary { padding: 0.5rem 0.25rem; color: var(--pen); font-weight: 600; cursor: pointer; }
@@ -302,11 +311,41 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 .slider output { min-width: 6rem; font-weight: 600; }
 .checks { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 
+/* The account opens on a table of contents, with the state of each part at the line's end. */
+.contents a { display: flex; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; flex-wrap: wrap; min-height: var(--row); padding: 1rem 0; border-bottom: 1px solid var(--rule); color: inherit; text-decoration: none; }
+.contents li:first-child a { border-top: 1px solid var(--rule); }
+.contents a:hover .name { text-decoration: underline; text-underline-offset: 0.2em; }
+.contents .state { color: var(--ink-soft); }
+.contents .state.bad { color: var(--danger); font-weight: 600; }
+
+.part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.part:empty { display: none; }
+.part > p, .facts li { max-width: 60ch; }
+.part a:not([class]), .enrol a, .howto a { color: var(--pen); text-underline-offset: 0.2em; }
+.result { font-weight: 600; max-width: 60ch; }
+.result:empty { display: none; }
+.facts { display: grid; gap: 0.5rem; padding-left: 1.25rem; list-style: disc; }
+.howto { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.375rem 1rem; font-size: 0.9375rem; }
+.howto dt { font-weight: 600; }
+.howto dd { color: var(--ink-soft); }
+
+.enrol { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.25rem 1.75rem; align-items: center; }
+.enrol > div { display: grid; justify-items: start; gap: 0.5rem; }
+.enrol .quiet { margin-left: -0.625rem; }
+.qr { width: 13rem; height: 13rem; border: 1px solid var(--rule); }
+.key { font-size: 1.125rem; overflow-wrap: anywhere; }
+.codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0 2rem; font: 600 1.125rem/1 "Atkinson Mono", ui-monospace, monospace; counter-reset: code; }
+.codes li { counter-increment: code; display: flex; gap: 1rem; padding: 0.875rem 0; border-bottom: 1px solid var(--rule); }
+.codes li::before { content: counter(code); min-width: 0.625rem; font: 400 0.875rem/1.3 "Atkinson Next", sans-serif; color: var(--ink-soft); }
+.usercode { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.usercode .code { font-size: 1.75rem; font-weight: 600; }
+
 .devices li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
 .devices li:first-child { border-top: 1px solid var(--rule); }
 .devices .marked { margin-left: 0.5rem; font-size: 0.875rem; }
 article form { display: grid; gap: 1rem; }
-article form .field { display: grid; grid-template-columns: var(--label-width) minmax(0, 1fr); align-items: center; }
+article form .field { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); }
+article form .field > label { padding: 0.625rem 0.75rem 0 0; }
 
 /* ---- messages and dialogs ---- */
 
@@ -337,6 +376,8 @@ dialog form { display: grid; gap: 1rem; }
   .nav a { padding: 0.625rem 0.75rem; border-radius: 4px; }
   .nav a:hover, .nav a[aria-current] { background: var(--cover-raised); }
   .nav a[data-nav="#/"], .back { display: none; }
+  .back.up { display: inline-flex; margin: 1rem 0 0 clamp(0.375rem, 4vw - 0.625rem, 2.375rem); }
+  .back.up + article { padding-top: 0.5rem; }
   .lock { grid-area: 1 / 3; justify-self: end; }
   .index { border-radius: 6px 0 0 6px; }
   .filters { flex-wrap: wrap; max-height: 10.5rem; overflow-y: auto; }
@@ -373,6 +414,11 @@ dialog form { display: grid; gap: 1rem; }
   h1 { font-size: 1.75rem; }
   .custom { grid-template-columns: minmax(0, 1fr) auto; }
   .custom input:not([type="checkbox"]) { grid-column: 1 / -1; }
+  article form .field { grid-template-columns: minmax(0, 1fr); }
+  article form .field > label { padding: 0; }
+  .enrol { grid-template-columns: minmax(0, 1fr); }
+  .howto { grid-template-columns: minmax(0, 1fr); }
+  .howto dd { margin-bottom: 0.5rem; }
   #notice { bottom: calc(var(--nav-height) + 0.75rem); }
 }
 

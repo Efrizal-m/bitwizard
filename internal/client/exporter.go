@@ -1,0 +1,136 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+)
+
+// Export is a file with everything in the vault except the trash.
+type Export struct {
+	Data []byte
+	// Items is how many are in it, Broken how many could not be decrypted and are not.
+	Items, Broken int
+}
+
+// Export writes the vault to a file that password opens.
+func (v *Vault) Export(password string) (*Export, error) {
+	if err := CheckMasterPassword(password); err != nil {
+		return nil, err
+	}
+	entries, out, err := v.toExport()
+	if err != nil {
+		return nil, err
+	}
+	doc := exportDoc{Version: exportVersion, Email: v.State.Email, Items: []exportItem{}}
+	for _, e := range entries {
+		doc.Items = append(doc.Items, exportItem{ItemData: e.ItemData, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt})
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	defer vaultcrypto.Zero(raw)
+	header := vaultcrypto.FileHeader{Format: vaultcrypto.FileExport, CreatedAt: time.Now().UnixMilli(), KDF: newKDF()}
+	key, err := header.DeriveKey([]byte(password))
+	if err != nil {
+		return nil, err
+	}
+	defer vaultcrypto.Zero(key)
+	out.Data, err = vaultcrypto.SealFile(key, header, raw)
+	return out, err
+}
+
+// ExportPlain writes the vault to a readable file in the format of Bitwarden's JSON
+// export, which most password managers can import.
+func (v *Vault) ExportPlain() (*Export, error) {
+	entries, out, err := v.toExport()
+	if err != nil {
+		return nil, err
+	}
+	doc := struct {
+		Encrypted bool             `json:"encrypted"`
+		Folders   []bitwardenGroup `json:"folders"`
+		Items     []bitwardenItem  `json:"items"`
+	}{Folders: []bitwardenGroup{}, Items: []bitwardenItem{}}
+	folders := map[string]string{}
+	for _, e := range entries {
+		x := bitwardenItem{
+			ID: uuid(e.ID), Type: bitwardenLoginType, Name: e.Name, Favorite: e.Favorite, Tags: e.Tags,
+			CreationDate: isoTime(e.CreatedAt), RevisionDate: isoTime(e.UpdatedAt),
+		}
+		if e.Notes != "" {
+			x.Notes = &e.Notes
+		}
+		if len(e.Tags) > 0 {
+			id, ok := folders[e.Tags[0]]
+			if !ok {
+				id = uuid(vaultcrypto.NewID())
+				folders[e.Tags[0]] = id
+				doc.Folders = append(doc.Folders, bitwardenGroup{ID: id, Name: e.Tags[0]})
+			}
+			x.FolderID = &id
+		}
+		for _, f := range e.Fields {
+			kind := bitwardenText
+			if f.Hidden {
+				kind = bitwardenHidden
+			}
+			x.Fields = append(x.Fields, bitwardenField{Name: f.Name, Value: f.Value, Type: kind})
+		}
+		if e.Type == TypeNote {
+			x.Type, x.SecureNote = bitwardenNoteType, &bitwardenNote{}
+		} else {
+			x.Login = &bitwardenLogin{Username: e.Username, Password: e.Password, URIs: []bitwardenURI{}}
+			for _, u := range e.URIs {
+				x.Login.URIs = append(x.Login.URIs, bitwardenURI{URI: u})
+			}
+			if e.TOTP != "" {
+				x.Login.TOTP = &e.TOTP
+			}
+		}
+		doc.Items = append(doc.Items, x)
+	}
+	slices.SortFunc(doc.Folders, func(a, b bitwardenGroup) int { return strings.Compare(a.Name, b.Name) })
+	out.Data, err = json.MarshalIndent(doc, "", "  ")
+	return out, err
+}
+
+func (v *Vault) toExport() ([]Entry, *Export, error) {
+	entries, err := v.Entries(false)
+	if v.key == nil {
+		return nil, nil, err
+	}
+	live := 0
+	for _, it := range v.State.Items {
+		if it.DeletedAt == nil {
+			live++
+		}
+	}
+	return entries, &Export{Items: len(entries), Broken: live - len(entries)}, nil
+}
+
+// CheckPassword tells whether this is the master password. Exports ask for it, so that a
+// vault left open cannot be carried away by someone passing by.
+func (v *Vault) CheckPassword(password string) error {
+	proof, err := v.confirm(password)
+	vaultcrypto.Zero(proof)
+	return err
+}
+
+// ReportExport leaves a note about an export in the server's audit log.
+func (v *Vault) ReportExport(ctx context.Context, encrypted bool) error {
+	return v.API.do(ctx, methodPost, api.Prefix+"/audit/exported", api.ExportedRequest{Encrypted: encrypted}, nil)
+}
+
+// uuid writes one of our 32-digit IDs the way Bitwarden writes its own.
+func uuid(id string) string {
+	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+}
+
+func isoTime(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z") }

@@ -122,7 +122,13 @@ func TestPolicyLeavesNoRoomForInjectedCode(t *testing.T) {
 
 func TestScriptsNeverBuildMarkupOrReachOut(t *testing.T) {
 	banned := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|localStorage|sessionStorage|indexedDB|setAttribute\('on`)
-	outside := regexp.MustCompile(`https?://[a-z]`)
+	outside := regexp.MustCompile(`https?://[a-z][^'"\x60\s]*`)
+	// Nothing is ever loaded from outside; the policy sees to that. These are a name that
+	// happens to look like an address, and a link that the user may follow.
+	known := map[string]bool{
+		"http://www.w3.org/2000/svg":                                      true,
+		"https://github.com/Efrizal-m/bitwizard/blob/main/docs/backup.md": true,
+	}
 	err := fs.WalkDir(static, "static", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(name, ".js") || strings.HasPrefix(name, "static/gen/") {
 			return err
@@ -131,8 +137,10 @@ func TestScriptsNeverBuildMarkupOrReachOut(t *testing.T) {
 		if m := banned.Find(body); m != nil {
 			t.Errorf("%s uses %q", name, m)
 		}
-		if m := outside.Find(body); m != nil {
-			t.Errorf("%s names an outside address (%q)", name, m)
+		for _, m := range outside.FindAllString(string(body), -1) {
+			if !known[m] {
+				t.Errorf("%s names an outside address (%q)", name, m)
+			}
 		}
 		return nil
 	})

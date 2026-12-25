@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,8 +20,11 @@ import (
 	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/backup"
+	"github.com/Efrizal-m/bitwizard/internal/keyring"
 	"github.com/Efrizal-m/bitwizard/internal/server"
 	"github.com/Efrizal-m/bitwizard/internal/store"
+	"github.com/Efrizal-m/bitwizard/internal/totp"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
 
@@ -77,28 +81,36 @@ func (l *lockedBuffer) Bytes() []byte {
 }
 
 type env struct {
-	t      *testing.T
-	ts     *httptest.Server
-	srv    *server.Server
-	st     *store.Store
-	dbPath string
-	logs   *lockedBuffer
-	clock  *clock
-	token  string
+	t       *testing.T
+	ts      *httptest.Server
+	srv     *server.Server
+	st      *store.Store
+	backups *backup.Runner
+	dir     string // the server's data directory
+	dbPath  string
+	logs    *lockedBuffer
+	clock   *clock
+	token   string
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, logs: &lockedBuffer{}, clock: &clock{t: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}}
-	e.dbPath = filepath.Join(t.TempDir(), "vault.db")
+	e.dir = t.TempDir()
+	e.dbPath = filepath.Join(e.dir, "vault.db")
 	var err error
 	if e.st, err = store.Open(e.dbPath); err != nil {
 		t.Fatal(err)
 	}
-	e.srv, err = server.New(ctx, server.Config{
-		Store: e.st, Version: "test", Now: e.clock.Now,
-		Logger: slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	ring, err := keyring.Load(filepath.Join(e.dir, "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e.backups = backup.New(t.Context(), backup.Config{
+		Store: e.st, Ring: ring, Dir: filepath.Join(e.dir, "backups"), Logger: logger, Version: "test", Now: e.clock.Now,
 	})
+	e.srv, err = server.New(ctx, server.Config{Store: e.st, Ring: ring, Backup: e.backups, Version: "test", Now: e.clock.Now, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +140,7 @@ func (e *env) setup() {
 
 func (e *env) login(device string) *Vault {
 	e.t.Helper()
-	v, err := Login(ctx, e.api(), testEmail, testPassword, device)
+	v, err := Login(ctx, e.api(), testEmail, testPassword, "", device)
 	if err != nil {
 		e.t.Fatalf("login %s: %v", device, err)
 	}
@@ -257,22 +269,22 @@ func TestWrongPasswordIsRejectedThenThrottled(t *testing.T) {
 	e := newEnv(t)
 	e.setup()
 	for i := 0; i < 5; i++ {
-		if _, err := Login(ctx, e.api(), testEmail, "salah salah salah", "x"); !IsCode(err, api.CodeUnauthorized) {
+		if _, err := Login(ctx, e.api(), testEmail, "salah salah salah", "", "x"); !IsCode(err, api.CodeUnauthorized) {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
 	}
 	// Locked out now, even with the right password.
-	_, err := Login(ctx, e.api(), testEmail, testPassword, "x")
+	_, err := Login(ctx, e.api(), testEmail, testPassword, "", "x")
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Code != api.CodeRateLimited || ae.RetryAfter < 1 {
 		t.Fatalf("after five failures: %v", err)
 	}
 	e.clock.Advance(61 * time.Second)
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "x"); err != nil {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "x"); err != nil {
 		t.Fatalf("login after the lockout expired: %v", err)
 	}
 	// Unknown accounts fail the same way as wrong passwords.
-	if _, err := Login(ctx, e.api(), "siapa@example.com", testPassword, "x"); !IsCode(err, api.CodeUnauthorized) {
+	if _, err := Login(ctx, e.api(), "siapa@example.com", testPassword, "", "x"); !IsCode(err, api.CodeUnauthorized) {
 		t.Fatalf("unknown account: %v", err)
 	}
 }
@@ -306,7 +318,7 @@ func TestClientRefusesWeakKDFFromServer(t *testing.T) {
 	}))
 	defer hostile.Close()
 	a, _ := NewAPI(hostile.URL, false)
-	if _, err := Login(ctx, a, testEmail, testPassword, "x"); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if _, err := Login(ctx, a, testEmail, testPassword, "", "x"); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("login against a server asking for a weak KDF: %v", err)
 	}
 	if loginReached {
@@ -332,10 +344,10 @@ func TestChangePasswordKeepsItemsAndRevokesOtherSessions(t *testing.T) {
 		t.Fatalf("other session after a password change: %v", err)
 	}
 	mustSync(t, laptop) // the session that made the change stays valid
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "x"); !IsCode(err, api.CodeUnauthorized) {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "x"); !IsCode(err, api.CodeUnauthorized) {
 		t.Fatalf("login with the old password: %v", err)
 	}
-	fresh, err := Login(ctx, e.api(), testEmail, next, "tablet")
+	fresh, err := Login(ctx, e.api(), testEmail, next, "", "tablet")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,6 +480,22 @@ func TestServerRollbackTriggersFullResync(t *testing.T) {
 	if got := names(t, v, true); got != "Satu" || v.State.LastRev != 1 {
 		t.Fatalf("after rollback: items %q, last rev %d", got, v.State.LastRev)
 	}
+	// An item that this device added after its last sync can be lost as well.
+	if _, err := v.Add(ctx, ItemData{Name: "Dua"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", "file:"+e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM items WHERE rev = 2; UPDATE users SET rev = 1`); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, v)
+	if got := names(t, v, true); got != "Satu" || v.State.LastRev != 1 {
+		t.Fatalf("after losing the newest item: items %q, last rev %d", got, v.State.LastRev)
+	}
 }
 
 func TestPlaintextNeverReachesTheServer(t *testing.T) {
@@ -483,11 +511,12 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		"tag":             "canary-tag-1203",
 		"field":           "canary-field-2290",
 		"totp":            "CANARYTOTPJBSWY3DP",
+		"imported":        "canary-import-5501",
 	}
 	if err := Setup(ctx, e.api(), testEmail, canaries["master password"], e.token); err != nil {
 		t.Fatal(err)
 	}
-	v, err := Login(ctx, e.api(), testEmail, canaries["master password"], "laptop")
+	v, err := Login(ctx, e.api(), testEmail, canaries["master password"], "", "laptop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,6 +534,22 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, _ := vaultcrypto.DeriveMasterKeys([]byte(canaries["master password"]), v.State.KDF)
+	mustSync(t, v) // supplies the key for backups
+	im, err := v.ReadImport([]byte("name,url,username,password,note\nSitus,https://example.com,budi,"+canaries["imported"]+",\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := v.Import(ctx, im); err != nil || n != 1 {
+		t.Fatalf("import: %d, %v", n, err)
+	}
+	secret, _ := v.NewTwoFactorSecret()
+	recovery, err := v.EnableTwoFactor(ctx, canaries["master password"], secret, totp.Code(secret, totp.Step(e.clock.Now())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
+		t.Fatalf("backup: %+v, %v", s, err)
+	}
 	if err := v.ChangePassword(ctx, canaries["master password"], canaries["new password"]); err != nil {
 		t.Fatal(err)
 	}
@@ -522,6 +567,15 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		}
 		disk = append(disk, raw...)
 	}
+	file, err := e.backups.Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unlike the database, a backup does not even show whose it is.
+	if strings.Contains(file.Content, testEmail) || !strings.Contains(file.Content, `"format":"bitwizard-backup"`) {
+		t.Error("the backup is not encrypted as a whole")
+	}
+	disk = append(disk, file.Content...)
 	logs := e.logs.Bytes()
 	if !bytes.Contains(disk, []byte(testEmail)) || !bytes.Contains(logs, []byte(`"path":"/api/v1/items"`)) {
 		t.Fatal("control check failed: the scan is not looking at the server's database and log")
@@ -530,6 +584,11 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		"auth key (raw)":         keys.Auth,
 		"auth key (base64)":      []byte(base64.StdEncoding.EncodeToString(keys.Auth)),
 		"key-encryption key":     keys.KEK,
+		"backup key":             keys.Backup,
+		"two-factor secret":      secret,
+		"two-factor secret text": []byte(totp.Encode(secret)),
+		"recovery code":          []byte(recovery[0]),
+		"recovery code, bare":    []byte(strings.ReplaceAll(recovery[0], "-", "")),
 		"session token":          []byte(v.State.SessionToken),
 		"setup token":            []byte(e.token),
 		"item ciphertext in log": []byte(base64.StdEncoding.EncodeToString(v.State.Items[added.ID].Blob)[:40]),

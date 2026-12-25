@@ -17,6 +17,11 @@ export function squares(secret) {
     [...secret].map((ch) => h('span', { class: kind(ch) }, ch === ' ' ? '\u2423' : ch)));
 }
 
+/** A secret in squares, or as plain lines if it is something like a private key. */
+export function revealed(secret) {
+  return secret.length > 128 || secret.includes('\n') ? h('pre', { translate: 'no' }, secret) : squares(secret);
+}
+
 /** A stand-in of fixed length, so it does not give the real length away. */
 export function mask() {
   return h('p', { class: 'mask', 'aria-label': 'Disembunyikan' }, '\u2022'.repeat(12));
