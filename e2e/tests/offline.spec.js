@@ -92,8 +92,8 @@ test('opens without the server, and follows it again when it is back', async ({ 
   await expect(page.locator('#notice')).toContainText('Server tidak bisa dihubungi');
 
   await server.start();
-  await reconnect(page);
-  await expect(page.locator('.leaf')).toContainText('perangkat ini'); // the page that had failed
+  await expect(strip(page)).toBeHidden({ timeout: 35_000 }); // the page finds out by itself
+  await expect(page.locator('.leaf')).toContainText('perangkat ini'); // this one had failed
   await openItem(page, 'Bank BCA');
   await page.getByRole('link', { name: 'Ubah' }).click();
   await page.getByLabel('Password', { exact: true }).fill('baru-2');
