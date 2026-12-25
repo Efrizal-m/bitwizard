@@ -374,6 +374,28 @@ func TestExportsCarryAttachments(t *testing.T) {
 		t.Errorf("the second time there is something new: %+v", again.Items)
 	}
 
+	// One that the server has lost is left out, and the others stay what they are.
+	partly, err := v.Export(password, func(id string) ([]byte, error) {
+		if id == original.Attachments[0].ID {
+			return fetch(vaultcrypto.NewID())
+		}
+		return fetch(id)
+	})
+	if err != nil || partly.Files != 1 || partly.FilesMissing != 1 {
+		t.Fatalf("export with one file missing: %d files, %d missing, %v", partly.Files, partly.FilesMissing, err)
+	}
+	_, another := signedIn(t)
+	rest := readImport(t, another, string(partly.Data), password)
+	if rest.Files != 1 || rest.FilesBroken != 0 {
+		t.Fatalf("an export with one file missing: %+v", rest)
+	}
+	if _, err := another.Import(ctx, rest, sender(another)); err != nil {
+		t.Fatal(err)
+	}
+	if have := read(t, another, mustFind(t, another, "KTP")); !reflect.DeepEqual(have, map[string]string{"belakang.jpg": "belakang"}) {
+		t.Errorf("after importing it there are %d files", len(have))
+	}
+
 	// Without the server the items can be saved nevertheless, and are recognised as well.
 	e.ts.Close()
 	asked := 0

@@ -415,7 +415,7 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 		"items.purged_at": "erased items are not kept",
 		"audit_events.id": "numbered anew",
 	}
-	blobs := map[string]string{"file-1": "content of an item", "file-2": "content in the trash", "file-3": "erased", "file-4": "waiting for an item"}
+	blobs := []string{"content of an item", "content in the trash", "erased", "waiting for an item"}
 	old := open(t)
 	deleted := int64(44)
 	u := User{ID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(), AuthHash: []byte("auth"),
@@ -433,8 +433,8 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 	if ok, err := old.UseRecoveryCode(ctx, u.ID, []byte("spent"), 66); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	for id, blob := range blobs {
-		if err := old.AddAttachment(ctx, u.ID, id, []byte(blob), 77, 1000); err != nil {
+	for i, blob := range blobs {
+		if err := old.AddAttachment(ctx, u.ID, fmt.Sprint("file-", i+1), []byte(blob), 77, 1000); err != nil {
 			t.Fatal(err)
 		}
 	}

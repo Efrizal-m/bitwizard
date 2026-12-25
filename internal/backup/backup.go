@@ -248,7 +248,7 @@ func (r *Runner) run(ctx context.Context, rec *record) error {
 		return err
 	}
 	rec.LastAt, rec.Size = now.UnixMilli(), file.size
-	if err := r.pruneLocal(); err != nil {
+	if err := r.pruneLocal(file); err != nil {
 		r.Logger.Warn("backup: remove old files", "err", err)
 	}
 	if conn != nil {
@@ -374,14 +374,18 @@ func (r *Runner) localFiles() ([]string, error) {
 	return names, nil
 }
 
-func (r *Runner) pruneLocal() error {
+// pruneLocal removes the oldest files, but not the latest one, which can look old when the
+// clock was set back.
+func (r *Runner) pruneLocal(latest *localFile) error {
 	names, err := r.localFiles()
 	if err != nil || len(names) <= keepLocal {
 		return err
 	}
 	var failures []error
 	for _, name := range names[keepLocal:] {
-		failures = append(failures, os.Remove(filepath.Join(r.Dir, name)))
+		if path := filepath.Join(r.Dir, name); path != latest.path {
+			failures = append(failures, os.Remove(path))
+		}
 	}
 	return errors.Join(failures...)
 }
@@ -459,7 +463,13 @@ func (r *Runner) store(ctx context.Context, conn *api.DriveConnection, file *loc
 	if err := r.drive.upload(ctx, token, folder, files, file); err != nil {
 		return err
 	}
+	name := filepath.Base(file.path)
+	files = slices.DeleteFunc(files, func(f driveFile) bool { return f.Name == name })
+	files = append(files, driveFile{Name: name, Size: strconv.FormatInt(file.size, 10)})
 	for _, f := range outdated(files, now) {
+		if f.Name == name {
+			continue // see pruneLocal
+		}
 		if err := r.drive.trash(ctx, token, f.ID); err != nil {
 			r.Logger.Warn("backup: remove an old file from Google Drive", "file", f.Name, "err", err)
 		}

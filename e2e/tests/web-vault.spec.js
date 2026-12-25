@@ -396,6 +396,7 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   await page.getByLabel('Nama', { exact: true }).fill('Debit');
   await page.getByLabel('Nomor kartu').fill('4111 1111 1111 1111');
   await page.getByRole('button', { name: 'Simpan item' }).click();
+  await expect(page.getByRole('heading', { name: 'Debit' })).toBeVisible(); // otherwise the new form gives way to it
   await addLogin(page, { name: 'Wifi', username: 'tamu', password: 'rumah-12345' });
   await page.getByRole('button', { name: 'Salin password', exact: true }).click();
   await expect(page.getByText('Password tersalin. Clipboard dibersihkan setelah 30 detik.')).toBeVisible();

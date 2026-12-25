@@ -14,7 +14,7 @@ async function saved(page, name) {
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: `Unduh ${name}`, exact: true }).click();
   const got = await download;
-  expect(got.suggestedFilename()).toBe(name);
+  expect(got.suggestedFilename().replaceAll('_', ' ')).toBe(name.replaceAll('_', ' ')); // Playwright's WebKit does not like spaces
   return readFileSync(await got.path());
 }
 

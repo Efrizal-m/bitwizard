@@ -77,6 +77,7 @@ test('keeps what forms ask about a person, and finds it by its kind', async ({ p
   await expect(field(page, 'NIK')).toBeHidden();
   await field(page, 'Nama').fill('Wifi');
   await page.getByRole('button', { name: 'Simpan item' }).click();
+  await expect(page.getByRole('heading', { name: 'Wifi' })).toBeVisible();
   await toList(page);
   const filters = page.getByRole('group', { name: 'Saring daftar' });
   await expect(filters.getByRole('button', { name: 'Kartu' })).toBeHidden(); // there is none

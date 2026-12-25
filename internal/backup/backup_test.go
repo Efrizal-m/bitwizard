@@ -499,6 +499,37 @@ func TestConnectGoogleDriveAndUpload(t *testing.T) {
 	}
 }
 
+func TestLargeBackupsLeaveRoomInGoogleDrive(t *testing.T) {
+	g := newFakeGoogle(t)
+	b := newBench(t, g).withAccount()
+	b.connect()
+	for _, tc := range []struct {
+		size string
+		want int
+	}{{"60000000", 9}, {"200000000", keepRemoteLast}} { // the one of today is small
+		g.set(func() { g.size = tc.size })
+		for range 12 {
+			b.now = b.now.Add(24 * time.Hour)
+			b.must(b.Run(ctx))
+		}
+		if got := len(g.inFolder()); got != tc.want {
+			t.Errorf("with files of %s bytes there are %d, want %d", tc.size, got, tc.want)
+		}
+	}
+	// With a clock that was wrong for a while, the new backup looks older than the others.
+	b.now = b.now.Add(-20 * 24 * time.Hour)
+	b.must(b.Run(ctx))
+	name := b.now.Format(nameLayout)
+	local, err := os.ReadFile(filepath.Join(b.Dir, name))
+	b.must(err)
+	if got := g.inFolder(); !bytes.Equal(got[name], local) || len(got) != keepRemoteLast+1 {
+		t.Errorf("after the clock was set back there are %d files, and the one that was just made has %d bytes", len(got), len(got[name]))
+	}
+	if strings.Contains(b.log.String(), "level=WARN") {
+		t.Errorf("trouble with removing old files:\n%s", b.log)
+	}
+}
+
 func TestRefusedConnections(t *testing.T) {
 	for approval, want := range map[string]string{
 		"access_denied": api.CodeDriveDenied, "invalid_grant": api.CodeDriveExpired, "org_internal": api.CodeDriveFailed,
@@ -610,6 +641,18 @@ func TestTroubleWithGoogleDrive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBackupsThatChangeOnTheWay(t *testing.T) {
+	g := newFakeGoogle(t)
+	b := newBench(t, g).withAccount()
+	b.connect()
+	g.set(func() { g.spoil = true })
+	if err := b.Run(ctx); err == nil || b.status().Problem != api.CodeDriveFailed {
+		t.Errorf("Google Drive has something else of the same size: %v, %+v", err, b.status())
+	}
+	g.set(func() { g.spoil = false })
+	b.must(b.Run(ctx))
 }
 
 func TestRecoverOnAnotherServer(t *testing.T) {
