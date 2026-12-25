@@ -4,6 +4,7 @@ import { h, confirmDialog } from './dom.js';
 import { Vault } from './vault.js';
 import { explain } from './messages.js';
 import { copySecret } from './clipboard.js';
+import { describeDevice } from './device.js';
 import { failureScreen, loadingScreen, loginScreen, setupScreen, unlockScreen } from './cover.js';
 import { createIndex } from './index-page.js';
 import { itemPage } from './item-page.js';
@@ -54,7 +55,8 @@ const app = {
   notify(text, { undo, countdown } = {}) {
     clearTimeout(noticeTimer);
     const duration = countdown ?? 8000;
-    notice.replaceChildren(h('div', { class: countdown ? 'note counting' : 'note' },
+    // A tap takes it away, because on a phone it can cover a button for quite a while.
+    notice.replaceChildren(h('div', { class: countdown ? 'note counting' : 'note', onclick: () => notice.replaceChildren() },
       h('span', {}, text),
       undo && h('button', { type: 'button', class: 'quiet', onclick() { notice.replaceChildren(); undo().catch(app.report); } }, 'Urungkan')));
     noticeTimer = setTimeout(() => notice.replaceChildren(), duration);
@@ -188,17 +190,6 @@ const app = {
   /** Scrolls the right page back up, for a page that replaces its own content. */
   toTop() { leaf.scrollTop = 0; },
 };
-
-/** Names this browser for the device list, for example "Firefox di Android". */
-function describeDevice() {
-  const ua = navigator.userAgent;
-  const pick = (pairs, fallback) => pairs.find(([pattern]) => pattern.test(ua))?.[1] ?? fallback;
-  const browser = pick([[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/Firefox|FxiOS/, 'Firefox'],
-    [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']], 'Browser');
-  const system = pick([[/iPhone|iPod/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Windows/, 'Windows'],
-    [/Mac OS X/, 'Mac'], [/CrOS/, 'ChromeOS'], [/Linux/, 'Linux']], '');
-  return system ? `${browser} di ${system}` : browser;
-}
 
 async function load() {
   const list = await app.call('list');

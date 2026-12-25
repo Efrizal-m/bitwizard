@@ -14,7 +14,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M1 | Server API, penyimpanan SQLite, pustaka klien, CLI `bwz` | Selesai |
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
-| M4 | Ekstensi browser | Belum |
+| M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
 
 Yang sudah berjalan:
 
@@ -33,6 +33,9 @@ Yang sudah berjalan:
 - Impor dari Bitwarden, Chrome, Edge, Firefox, dan Safari tanpa menggandakan item. Ekspor ke file
   terenkripsi atau ke format Bitwarden.
 - Akses dari HP lewat Tailscale dengan HTTPS, tanpa membuka port ke internet.
+- Ekstensi browser yang mengisi login dengan satu pintasan, termasuk di halaman masuk yang bertahap,
+  menyimpan login baru, membuat password, dan tetap berfungsi saat server tidak terjangkau.
+- Kode verifikasi enam angka untuk akun yang secret TOTP-nya tersimpan, di web vault, ekstensi, dan CLI.
 
 ## Cara kerja keamanannya
 
@@ -48,13 +51,18 @@ Yang sudah berjalan:
   ada di memori sebuah Web Worker, dan mengunci vault mematikan worker itu.
 - Master password yang terlupa tidak bisa dipulihkan. Ini disengaja.
 
-Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md) dan [docs/web-vault.md](docs/web-vault.md).
+- Ekstensi hanya masuk ke sebuah halaman saat pengguna memintanya, tidak menambahkan apa pun ke halaman
+  itu, dan menolak mengisi login di situs yang bukan tempatnya.
+
+Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md), [docs/web-vault.md](docs/web-vault.md), dan
+[docs/ekstensi.md](docs/ekstensi.md).
 
 ## Panduan
 
 - [Tes dan deploy ke VPS](docs/deploy-vps.md)
 - [Backup ke Google Drive dan pemulihan](docs/backup.md)
 - [Memakai dari HP lewat Tailscale](docs/akses-hp.md)
+- [Ekstensi untuk Chrome dan Firefox](docs/ekstensi.md)
 
 ## Mulai cepat
 
@@ -90,10 +98,12 @@ bila jalurnya sudah dilindungi, misalnya oleh VPN.
 ```sh
 make test          # semua test
 make test-race     # dengan race detector
-make test-wasm     # paket kripto sebagai WebAssembly, dijalankan dengan Node.js
+make test-wasm     # kripto dan pencocokan alamat sebagai WebAssembly, dijalankan dengan Node.js
 make build && bash deploy/smoke.sh bin   # alur lengkap dengan binary sungguhan
 cd e2e && npm ci && npx playwright test  # web vault di browser sungguhan
 ```
+
+Cara menguji ekstensi ada di [docs/ekstensi.md](docs/ekstensi.md#untuk-pengembang).
 
 Test end-to-end di `internal/client` menjalankan server, penyimpanan, dan klien yang sebenarnya,
 termasuk dua perangkat yang saling bertabrakan, pemulihan di server kedua, dan pemeriksaan bahwa
@@ -105,24 +115,29 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 |---|---|
 | `cmd/bitwizardd` | Binary server |
 | `cmd/bwz` | Binary CLI |
-| `cmd/webvault` | Inti web vault, di-compile ke WebAssembly |
+| `cmd/webvault`, `cmd/extension` | Inti web vault dan inti ekstensi, di-compile ke WebAssembly |
+| `extension` | Halaman dan skrip ekstensi browser |
 | `internal/vaultcrypto` | Kripto sisi klien, tanpa I/O, bisa di-compile ke WebAssembly |
 | `internal/api` | Bentuk pesan JSON antara klien dan server |
 | `internal/store` | Penyimpanan SQLite dan migrasi skema |
 | `internal/server` | HTTP API, sesi, pembatasan login, verifikasi dua langkah |
 | `internal/backup` | Backup terenkripsi, jadwalnya, dan Google Drive |
 | `internal/keyring` | Enkripsi rahasia yang harus bisa dibaca lagi oleh server |
-| `internal/totp` | Kode verifikasi enam angka (RFC 6238) |
-| `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI dan web vault |
+| `internal/totp` | Kode verifikasi (RFC 6238), untuk masuk ke server ini dan untuk akun di dalam vault |
+| `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI, web vault, dan ekstensi |
+| `internal/bridge` | Penghubung antara halaman JavaScript dan inti WebAssembly |
+| `internal/site`, `internal/fill` | Mencocokkan alamat halaman dengan login yang tersimpan |
 | `internal/webui` | Halaman web vault dan penyajiannya |
 | `e2e` | Tes browser dengan Playwright |
+| `tools/extension` | Mengemas ekstensi untuk setiap browser |
 | `deploy` | Unit systemd, skrip pasang, skrip Tailscale, smoke test |
 | `docs` | Panduan, spesifikasi kripto, dan halaman yang diwajibkan Google |
 
 ## Batasan saat ini
 
-- Belum ada ekstensi browser, jadi password disalin dengan tangan.
-- Web vault butuh koneksi ke server. Hanya CLI yang bisa membaca saat server mati.
+- Web vault butuh koneksi ke server. CLI dan ekstensi bisa membaca saat server mati.
+- Password lama tidak disimpan saat diganti.
+- Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
 - Kegagalan backup diberitahukan di dalam aplikasi, belum lewat email atau notifikasi.
 - Passkey tidak bisa diimpor atau disimpan.
 - Kata-kata passphrase berbahasa Inggris, dari daftar kata EFF.
@@ -130,4 +145,4 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
   hanya memakai `database/sql`, jadi driver bisa diganti tanpa mengubah logika.
 - Batasan kriptografi tercatat di bagian akhir [docs/crypto-spec.md](docs/crypto-spec.md).
 
-Font dan daftar kata dari pihak lain tercantum di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Font, daftar kata, dan daftar domain dari pihak lain tercantum di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -27,10 +27,11 @@ export function mask() {
   return h('p', { class: 'mask', 'aria-label': 'Disembunyikan' }, '\u2022'.repeat(12));
 }
 
+/** text is what to copy, or a function that gets it once it is wanted. */
 export function copyButton(app, what, text) {
   return h('button', {
     type: 'button', class: 'quiet', 'aria-label': `Salin ${what.toLowerCase()}`,
-    onclick: () => app.copy(what, text),
+    onclick: () => app.copy(what, typeof text === 'function' ? text() : text),
   }, 'Salin');
 }
 

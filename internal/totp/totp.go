@@ -3,13 +3,10 @@
 package totp
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/base32"
-	"encoding/binary"
-	"fmt"
 	"net/url"
 	"time"
 )
@@ -47,12 +44,7 @@ func Step(t time.Time) int64 { return t.Unix() / period }
 
 // Code returns the code for a time step.
 func Code(secret []byte, step int64) string {
-	mac := hmac.New(sha1.New, secret)
-	binary.Write(mac, binary.BigEndian, step)
-	sum := mac.Sum(nil)
-	offset := sum[len(sum)-1] & 0xf
-	n := binary.BigEndian.Uint32(sum[offset:]) & 0x7fffffff
-	return fmt.Sprintf("%0*d", digits, n%1_000_000)
+	return (&Key{secret: secret, hash: sha1.New, digits: digits}).at(step)
 }
 
 // Check compares a code with those for now and for the steps right before and after, as

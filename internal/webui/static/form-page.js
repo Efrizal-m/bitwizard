@@ -14,7 +14,7 @@ export function formPage(app, entry) {
   const username = field('Username', { value: entry?.username ?? '', ...noFill });
   const password = field('Password', { type: 'password', class: 'code', value: entry?.password ?? '', ...noFill, autocomplete: 'new-password' });
   const uris = field('Situs', { rows: 2, inputmode: 'url', value: (entry?.uris ?? []).join('\n'), ...noFill }, { tag: 'textarea', hint: 'Satu alamat per baris.' });
-  const totp = field('Secret TOTP', { class: 'code', value: entry?.totp ?? '', ...noFill }, { hint: 'Hanya disimpan. Kode enam angkanya belum ditampilkan di versi ini.' });
+  const totp = field('Secret TOTP', { class: 'code', value: entry?.totp ?? '', ...noFill }, { hint: 'Dari situs yang meminta aplikasi autentikator. Kode verifikasinya lalu tampil di sini.' });
   const notes = field('Catatan', { rows: 5, value: entry?.notes ?? '' }, { tag: 'textarea' });
   const tags = field('Tag', { value: (entry?.tags ?? []).join(', '), ...noFill }, { hint: 'Pisahkan dengan koma.' });
   const favorite = h('input', { type: 'checkbox', checked: entry?.favorite ?? false });

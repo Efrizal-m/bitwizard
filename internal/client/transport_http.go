@@ -6,17 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 )
-
-// webSession asks the server for a token in the login response rather than a cookie.
-const webSession = false
 
 // API is a thin, typed HTTP client for the server's endpoints.
 type API struct {
@@ -26,27 +19,17 @@ type API struct {
 	UserAgent string
 }
 
-// NewAPI validates the server URL and returns a client for it. Plain http is only
-// accepted for loopback addresses unless allowInsecure is set, because the
-// authentication key and session token would otherwise cross the network in the clear.
+// NewAPI returns a client for a server. See serverURL for the addresses it accepts.
 func NewAPI(rawURL string, allowInsecure bool) (*API, error) {
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, fmt.Errorf("invalid server URL %q (expected https://host[:port])", rawURL)
+	base, err := serverURL(rawURL, allowInsecure)
+	if err != nil {
+		return nil, err
 	}
-	if u.Scheme == "http" && !allowInsecure && !isLoopback(u.Hostname()) {
-		return nil, fmt.Errorf("refusing plain http to %s: use https, or pass --insecure if the link is already protected (for example by a VPN)", u.Host)
-	}
-	return &API{BaseURL: u.String(), HTTP: &http.Client{}, UserAgent: "bwz"}, nil
+	return &API{BaseURL: base, HTTP: &http.Client{}, UserAgent: "bwz"}, nil
 }
 
-func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
+// cookieSession is about browsers; here the session token is always in Token.
+func (a *API) cookieSession() bool { return false }
 
 func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)

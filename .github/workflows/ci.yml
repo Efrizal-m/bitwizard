@@ -34,12 +34,12 @@ jobs:
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           staticcheck ./...
-          GOOS=js GOARCH=wasm staticcheck ./cmd/webvault ./internal/client
+          GOOS=js GOARCH=wasm staticcheck ./cmd/webvault ./cmd/extension ./internal/bridge ./internal/client ./internal/site
 
       - name: Tests with the race detector
         run: go test -race ./...
 
-      - name: Crypto core as WebAssembly
+      - name: Crypto and address matching as WebAssembly
         run: make test-wasm
 
       - name: Static binaries for amd64 and arm64
@@ -57,7 +57,7 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
-          GOOS=js GOARCH=wasm govulncheck ./cmd/webvault
+          GOOS=js GOARCH=wasm govulncheck ./cmd/webvault ./cmd/extension
 
   browser:
     name: Web vault in ${{ matrix.browser }}
@@ -95,3 +95,56 @@ jobs:
           name: playwright-${{ matrix.browser }}
           path: e2e/playwright-report
           retention-days: 7
+
+  extension:
+    name: Browser extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: make build extension
+
+      - name: Mozilla's check of the Firefox package
+        run: npx --yes web-ext@10.10.0 lint --source-dir dist/extension/firefox
+
+      # A real window on a display that nobody sees, and a keyboard and clipboard for it.
+      - name: Install the browser and what drives it
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y openbox xclip xdotool
+
+      - name: Tests in Chromium
+        working-directory: e2e
+        env:
+          BROWSERS: extension
+        run: xvfb-run -a -s "-screen 0 1280x900x24" npx playwright test
+
+      - name: Tests in Firefox
+        if: ${{ !cancelled() }}
+        working-directory: e2e
+        env:
+          BROWSERS: extension-firefox
+        run: xvfb-run -a -s "-screen 0 1280x900x24" sh -c 'openbox & npx playwright test'
+
+      - name: Keep the report of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-extension
+          path: e2e/playwright-report
+          retention-days: 7
+
+      # What this run has tested, ready to install.
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bitwizard-extension
+          path: dist/extension/*.zip
+          retention-days: 90

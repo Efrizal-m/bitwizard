@@ -18,6 +18,7 @@ const texts = {
   internal: 'Server mengalami kesalahan. Periksa log-nya, lalu coba lagi.',
 
   totp_invalid: 'Kode salah atau sudah pernah dipakai. Tunggu sampai aplikasi menampilkan kode berikutnya, dan pastikan jam HP-mu diatur otomatis.',
+  totp_secret: 'Secret ini tidak bisa dipakai untuk membuat kode. Salin lagi dari situsnya.',
   totp_state: 'Verifikasi dua langkah sudah diubah dari perangkat lain. Muat ulang halaman ini.',
 
   file_unknown: 'File ini tidak dikenali.',

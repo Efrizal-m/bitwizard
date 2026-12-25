@@ -1,6 +1,8 @@
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, statSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +13,7 @@ const bin = join(import.meta.dirname, '..', '..', 'bin');
 export const email = 'budi@example.com';
 export const master = 'kuda benar baterai staples';
 
-const freePort = () => new Promise((resolve) => {
+export const freePort = () => new Promise((resolve) => {
   const probe = createServer().listen(0, '127.0.0.1', () => {
     const { port } = probe.address();
     probe.close(() => resolve(port));
@@ -84,6 +86,35 @@ export class Server {
     return files.filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, 'latin1')).join('\n') + this.log;
   }
 }
+
+/** A web server with HTTPS, under a certificate that nobody has signed. */
+export async function secureServer(answer) {
+  const dir = mkdtempSync(join(tmpdir(), 'bitwizard-tls-'));
+  const [key, cert] = ['key.pem', 'cert.pem'].map((name) => join(dir, name));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost,DNS:*.example', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, answer);
+  rmSync(dir, { recursive: true });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  return {
+    port: server.address().port,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+/** What Tailscale Serve does in front of a server: it ends HTTPS and passes these headers on. */
+export const passOn = (server) => (req, res) => {
+  const headers = { ...req.headers, 'x-forwarded-host': req.headers.host, 'x-forwarded-proto': 'https', 'x-forwarded-for': '100.101.102.103' };
+  const onward = request({ port: server.port, host: '127.0.0.1', method: req.method, path: req.url, headers }, (answer) => {
+    res.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(res);
+  });
+  onward.on('error', () => res.destroy()); // the server is down
+  req.pipe(onward);
+};
 
 /** What an authenticator app shows for a key. ahead asks for a later code; none works twice. */
 export function totp(key, ahead = 0) {
@@ -203,4 +234,24 @@ export async function openAccount(page, part) {
 export async function revealed(page) {
   await page.getByRole('button', { name: 'Lihat password' }).click();
   return page.locator('.squares').innerText().then((text) => text.replace(/\s/g, ''));
+}
+
+/** Turns two-factor sign-in on and returns the key and the recovery codes. */
+export async function enableTwoFactor(page) {
+  await openAccount(page, 'Verifikasi dua langkah');
+  await page.getByRole('button', { name: 'Aktifkan' }).click();
+  await expect(page.getByRole('img', { name: 'Kode QR' })).toBeVisible();
+  const key = await page.locator('.key').innerText();
+  await page.getByLabel('Master password').fill(master);
+  await page.getByLabel('Kode', { exact: true }).fill(totp(key, 5)); // too far ahead
+  await page.getByRole('button', { name: 'Aktifkan' }).click();
+  await expect(page.getByRole('alert')).toContainText('Kode tidak cocok');
+  await page.getByLabel('Kode', { exact: true }).fill(totp(key));
+  await page.getByRole('button', { name: 'Aktifkan' }).click();
+  await expect(page.getByRole('heading', { name: 'Kode pemulihan' })).toBeVisible();
+  const codes = await page.locator('.codes li').allInnerTexts();
+  expect(codes).toHaveLength(8);
+  await page.getByRole('button', { name: 'Sudah saya catat' }).click();
+  await expect(page.getByText('Tersisa 8 kode pemulihan.')).toBeVisible();
+  return { key, codes };
 }

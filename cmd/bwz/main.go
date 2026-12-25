@@ -21,6 +21,7 @@ import (
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/client"
+	"github.com/Efrizal-m/bitwizard/internal/totp"
 )
 
 var version = "dev"
@@ -565,7 +566,7 @@ func cmdList(ctx context.Context, args []string) error {
 
 func cmdGet(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
-	field := fs.String("field", "", "print only this field: password, username, uri, notes, totp, name, id, or a custom field")
+	field := fs.String("field", "", "print only this field: password, username, code (the current two-factor code), uri, notes, totp (its secret), name, id, or a custom field")
 	show := fs.Bool("show", false, "show secrets instead of masking them")
 	asJSON := fs.Bool("json", false, "print the decrypted item as JSON, secrets included")
 	ref, err := parse(fs, args, true)
@@ -582,6 +583,14 @@ func cmdGet(ctx context.Context, args []string) error {
 	}
 	if *asJSON {
 		return printJSON(e)
+	}
+	if strings.EqualFold(*field, "code") && e.TOTP != "" {
+		now, err := totp.Now(e.TOTP, time.Now())
+		if err != nil {
+			return err
+		}
+		fmt.Println(now.Code)
+		return nil
 	}
 	if *field != "" {
 		values := map[string]string{
@@ -606,11 +615,17 @@ func cmdGet(ctx context.Context, args []string) error {
 		}
 		return "******** (use --show or --field)"
 	}
+	code := ""
+	if now, err := totp.Now(e.TOTP, time.Now()); err == nil {
+		code = fmt.Sprintf("%s (%d seconds left)", now.Code, time.Until(time.UnixMilli(now.Until))/time.Second+1)
+	} else if e.TOTP != "" {
+		code = err.Error()
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "Name:\t%s\nType:\t%s\nID:\t%s\n", e.Name, e.Type, e.ID)
 	for _, row := range [][2]string{
 		{"Username", e.Username}, {"Password", mask(e.Password)}, {"URL", strings.Join(e.URIs, ", ")},
-		{"TOTP", mask(e.TOTP)}, {"Tags", strings.Join(e.Tags, ", ")}, {"Notes", e.Notes},
+		{"Code", code}, {"TOTP", mask(e.TOTP)}, {"Tags", strings.Join(e.Tags, ", ")}, {"Notes", e.Notes},
 	} {
 		if row[1] != "" {
 			fmt.Fprintf(w, "%s:\t%s\n", row[0], row[1])
@@ -645,7 +660,7 @@ func newItemFlags(cmd string) *itemFlags {
 	f.name = f.fs.String("name", "", "item name")
 	f.username = f.fs.String("username", "", "username")
 	f.notes = f.fs.String("notes", "", "free-form notes")
-	f.totp = f.fs.String("totp", "", "TOTP secret (base32)")
+	f.totp = f.fs.String("totp", "", "TOTP secret, as base32 text or an otpauth:// address")
 	f.fs.Var(&f.uris, "uri", "URL the login belongs to (repeatable)")
 	f.fs.Var(&f.tags, "tag", "tag (repeatable)")
 	f.fs.Var(&f.fields, "field", "custom hidden field as name=value (repeatable)")
@@ -672,7 +687,12 @@ func (f *itemFlags) apply(d *client.ItemData, isNew bool) error {
 		d.Notes = *f.notes
 	}
 	if set("totp") {
-		d.TOTP = strings.ToUpper(strings.ReplaceAll(*f.totp, " ", ""))
+		if d.TOTP = strings.TrimSpace(*f.totp); !strings.Contains(d.TOTP, "://") {
+			d.TOTP = strings.ToUpper(strings.ReplaceAll(d.TOTP, " ", ""))
+		}
+		if _, err := totp.ParseKey(d.TOTP); err != nil && d.TOTP != "" {
+			return err
+		}
 	}
 	if set("uri") {
 		d.URIs = f.uris

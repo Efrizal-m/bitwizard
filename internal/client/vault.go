@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,7 +117,7 @@ func Login(ctx context.Context, a *API, email, password, code, device string) (*
 	}
 	var res api.LoginResponse
 	err = a.do(ctx, methodPost, api.Prefix+"/auth/login", api.LoginRequest{
-		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: webSession, Code: strings.TrimSpace(code),
+		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: a.cookieSession(), Code: strings.TrimSpace(code),
 	}, &res)
 	if err != nil {
 		keys.Zero()
@@ -196,6 +197,9 @@ func (v *Vault) confirm(password string) ([]byte, error) {
 	return keys.Auth, nil
 }
 
+// Unlocked reports whether items can be read.
+func (v *Vault) Unlocked() bool { return v.key != nil }
+
 // Lock forgets the keys.
 func (v *Vault) Lock() {
 	vaultcrypto.Zero(v.key)
@@ -213,50 +217,88 @@ func (v *Vault) forgetFresh() {
 // Sync pulls every change since the last sync into the local cache and reports how
 // many items changed.
 func (v *Vault) Sync(ctx context.Context) (int, error) {
-	res, err := v.fetch(ctx, v.State.LastRev)
+	changes, err := v.StartSync().Fetch(ctx)
 	if err != nil {
 		return 0, err
 	}
-	seen := v.State.LastRev
+	return v.Apply(changes), nil
+}
+
+// A Pull is a sync that has not reached the server yet. A caller with an impatient user
+// can go on using the vault while Fetch waits for the network.
+type Pull struct {
+	api         *API
+	since, seen int64
+	auth        []byte // proof for handing over the backup key; both nil if there is none
+	backup      []byte
+}
+
+// Changes is what a Pull brought back, for Apply.
+type Changes struct {
+	res      *api.SyncResponse
+	rebuild  bool // the local copy is not a base for res
+	keysUsed bool
+}
+
+// StartSync notes what the local copy already has.
+func (v *Vault) StartSync() *Pull {
+	p := &Pull{api: v.API, since: v.State.LastRev, seen: v.State.LastRev}
 	for _, it := range v.State.Items {
-		seen = max(seen, it.Rev) // what this device stored itself since the last sync
+		p.seen = max(p.seen, it.Rev) // what this device stored itself since the last sync
 	}
-	if res.LatestRev < seen {
+	if v.fresh != nil {
+		p.auth, p.backup = bytes.Clone(v.fresh.Auth), bytes.Clone(v.fresh.Backup)
+	}
+	return p
+}
+
+// Fetch asks the server for the changes. If the server has no key for backups with the
+// current master password and the vault has just been opened with it, the server also
+// gets that.
+func (p *Pull) Fetch(ctx context.Context) (*Changes, error) {
+	defer vaultcrypto.Zero(p.auth)
+	defer vaultcrypto.Zero(p.backup)
+	res, err := p.fetch(ctx, p.since)
+	if err != nil {
+		return nil, err
+	}
+	out := &Changes{res: res, keysUsed: true}
+	if res.LatestRev < p.seen {
 		// The server's history is behind ours, as after its database was put back.
 		// Its copy is the truth now, so rebuild the cache from scratch.
-		if res, err = v.fetch(ctx, 0); err != nil {
-			return 0, err
+		if out.res, err = p.fetch(ctx, 0); err != nil {
+			return nil, err
 		}
+		out.rebuild = true
+	}
+	if res.BackupKeyNeeded && p.auth != nil {
+		// A failure is not worth failing a sync for: the server goes on asking, and says
+		// in its backup status that it is waiting.
+		err := p.api.do(ctx, methodPut, api.Prefix+"/backup/key", api.BackupKeyRequest{AuthKey: p.auth, BackupKey: p.backup}, nil)
+		out.keysUsed = !IsUnreachable(err) // otherwise the next sync tries again
+	}
+	return out, nil
+}
+
+func (p *Pull) fetch(ctx context.Context, since int64) (*api.SyncResponse, error) {
+	var res api.SyncResponse
+	err := p.api.do(ctx, methodGet, fmt.Sprintf("%s/sync?since=%d", api.Prefix, since), nil, &res)
+	return &res, err
+}
+
+// Apply takes the changes over and reports how many items changed.
+func (v *Vault) Apply(c *Changes) int {
+	if c.rebuild {
 		v.State.Items = map[string]api.Item{}
 	}
-	for _, it := range res.Items {
+	for _, it := range c.res.Items {
 		v.merge(it)
 	}
-	v.State.LastRev = res.LatestRev
-	v.supplyBackupKey(ctx, res.BackupKeyNeeded)
-	return len(res.Items), nil
-}
-
-// supplyBackupKey hands the server the key for its backups if it has none for the current
-// master password. A failure is not worth failing a sync for: the server goes on asking,
-// and says in its backup status that it is waiting.
-func (v *Vault) supplyBackupKey(ctx context.Context, needed bool) {
-	if v.fresh == nil {
-		return
+	v.State.LastRev = c.res.LatestRev
+	if c.keysUsed {
+		v.forgetFresh()
 	}
-	if needed {
-		err := v.API.do(ctx, methodPut, api.Prefix+"/backup/key", api.BackupKeyRequest{AuthKey: v.fresh.Auth, BackupKey: v.fresh.Backup}, nil)
-		if IsUnreachable(err) {
-			return // keep the keys for the next sync
-		}
-	}
-	v.forgetFresh()
-}
-
-func (v *Vault) fetch(ctx context.Context, since int64) (*api.SyncResponse, error) {
-	var res api.SyncResponse
-	err := v.API.do(ctx, methodGet, fmt.Sprintf("%s/sync?since=%d", api.Prefix, since), nil, &res)
-	return &res, err
+	return len(c.res.Items)
 }
 
 func (v *Vault) merge(it api.Item) {
@@ -401,6 +443,21 @@ func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, erro
 		return nil, err
 	}
 	return v.stored(it, id, blob)
+}
+
+// Change updates an item starting from what is stored, for a caller that is only
+// interested in a part of it.
+func (v *Vault) Change(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
+	cur, ok := v.State.Items[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	e, err := v.decrypt(cur)
+	if err != nil {
+		return nil, err
+	}
+	change(&e.ItemData)
+	return v.Update(ctx, id, e.ItemData)
 }
 
 // stored records the server's metadata for a blob this client just wrote. The
