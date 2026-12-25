@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,7 @@ type vectors struct {
 		Threads  uint8    `json:"threads"`
 		Auth     hexBytes `json:"auth"`
 		KEK      hexBytes `json:"kek"`
+		Backup   hexBytes `json:"backup"`
 		AuthHash hexBytes `json:"auth_hash"`
 	} `json:"kdf"`
 	AEAD []struct {
@@ -63,6 +65,12 @@ type vectors struct {
 		PaddedLen int      `json:"padded_len"`
 		Envelope  hexBytes `json:"envelope"`
 	} `json:"item"`
+	Files []struct {
+		Password string   `json:"password"`
+		Nonce    hexBytes `json:"nonce"`
+		Content  string   `json:"content"`
+		File     string   `json:"file"`
+	} `json:"files"`
 }
 
 func loadVectors(t *testing.T) vectors {
@@ -71,7 +79,7 @@ func loadVectors(t *testing.T) vectors {
 	if err := json.Unmarshal(vectorsJSON, &v); err != nil {
 		t.Fatalf("vectors.json: %v", err)
 	}
-	if len(v.KDF) == 0 || len(v.AEAD) == 0 {
+	if len(v.KDF) == 0 || len(v.AEAD) == 0 || len(v.Files) != len(fileLabels) {
 		t.Fatal("vectors.json is empty")
 	}
 	return v
@@ -94,8 +102,11 @@ func TestDeriveMasterKeysMatchesReference(t *testing.T) {
 			if got := AuthHash(keys.Auth); !bytes.Equal(got, tc.AuthHash) {
 				t.Errorf("auth hash = %x, reference %x", got, tc.AuthHash)
 			}
-			if bytes.Equal(keys.Auth, keys.KEK) {
-				t.Error("auth key and kek must differ")
+			if !bytes.Equal(keys.Backup, tc.Backup) {
+				t.Errorf("backup key = %x, reference %x", keys.Backup, tc.Backup)
+			}
+			if bytes.Equal(keys.Auth, keys.KEK) || bytes.Equal(keys.Backup, keys.KEK) || bytes.Equal(keys.Auth, keys.Backup) {
+				t.Error("the derived keys must differ")
 			}
 		})
 	}
@@ -157,6 +168,87 @@ func TestWrapAndItemMatchReference(t *testing.T) {
 	// The same ciphertext must not open under another item's ID.
 	if _, err := Open(v.Item.VaultKey, v.Item.Envelope, ItemAAD(v.Item.UserID, NewID())); !errors.Is(err, ErrDecrypt) {
 		t.Errorf("open under another item ID: err = %v, want ErrDecrypt", err)
+	}
+}
+
+func TestSealedFilesMatchReference(t *testing.T) {
+	for _, tc := range loadVectors(t).Files {
+		f, err := ParseFile([]byte(tc.File))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(f.Format, func(t *testing.T) {
+			got, err := f.Open([]byte(tc.Password))
+			if err != nil || string(got) != tc.Content {
+				t.Fatalf("open the reference file: %q, %v", got, err)
+			}
+			key, err := f.DeriveKey([]byte(tc.Password))
+			if err != nil {
+				t.Fatal(err)
+			}
+			made, err := sealFileWithNonce(key, tc.Nonce, f.FileHeader, []byte(strings.TrimRight(tc.Content, " ")))
+			if err != nil || string(made) != tc.File {
+				t.Errorf("sealed file differs from the reference: %v\n got %s\nwant %s", err, made, tc.File)
+			}
+		})
+	}
+}
+
+func TestSealedFileIsBoundToItsHeaderAndPassword(t *testing.T) {
+	const password = "sepeda ungu melompati awan"
+	kdf := NewKDFParams()
+	kdf.MemKiB, kdf.Time, kdf.Threads = MinMemKiB, MinTime, 1
+	keys, err := DeriveMasterKeys([]byte(password), kdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A backup sealed with the key given to the server opens with the master password.
+	file, err := SealFile(keys.Backup, FileHeader{Format: FileBackup, CreatedAt: 1766631600000, KDF: kdf}, []byte(`{"a":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(data []byte, password string) error {
+		f, err := ParseFile(data)
+		if err != nil {
+			return err
+		}
+		doc, err := f.Open([]byte(password))
+		if err == nil && strings.TrimSpace(string(doc)) != `{"a":1}` {
+			t.Errorf("content = %q", doc)
+		}
+		return err
+	}
+	// Mail programs and editors may change line endings or add a byte order mark.
+	crlf := bytes.ReplaceAll(file, []byte("\n"), []byte("\r\n"))
+	for name, data := range map[string][]byte{"as written": file, "CRLF": crlf, "BOM": append([]byte("\xef\xbb\xbf"), file...)} {
+		if err := open(data, password); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if err := open(file, password+"!"); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("wrong password: %v", err)
+	}
+	if err := open(bytes.Replace(file, []byte("1766631600000"), []byte("1766631600001"), 1), password); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("changed date: %v", err)
+	}
+	if err := open(bytes.Replace(file, []byte(FileBackup), []byte(FileExport), 1), password); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("changed format: %v", err)
+	}
+	if err := open(bytes.Replace(file, []byte(`"version":1`), []byte(`"version":2`), 1), password); err == nil || errors.Is(err, ErrDecrypt) {
+		t.Errorf("newer version: %v, want an explanation", err)
+	}
+	weak := bytes.Replace(file, []byte(`"time":2`), []byte(`"time":1`), 1)
+	if err := open(weak, password); err == nil || errors.Is(err, ErrDecrypt) {
+		t.Errorf("weak KDF parameters were accepted: %v", err)
+	}
+	for _, junk := range []string{"", "\n", "{}\n", `{"format":"lain","version":1}` + "\nAAAA", strings.Repeat("x", 5000), string(file[:40])} {
+		if _, err := ParseFile([]byte(junk)); !errors.Is(err, ErrNotSealedFile) {
+			t.Errorf("ParseFile(%.30q) = %v, want ErrNotSealedFile", junk, err)
+		}
+	}
+	if err := open(file[:len(file)-9], password); err == nil {
+		t.Error("a truncated file was accepted")
 	}
 }
 

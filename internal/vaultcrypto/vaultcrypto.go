@@ -50,9 +50,12 @@ const (
 
 	labelAuth     = "bitwizard/v1/auth"
 	labelKEK      = "bitwizard/v1/kek"
+	labelBackup   = "bitwizard/v1/backup"
+	labelExport   = "bitwizard/v1/export"
 	labelAuthHash = "bitwizard/v1/auth-hash"
 	labelVaultKey = "bitwizard/v1/vault-key"
 	labelItem     = "bitwizard/v1/item"
+	labelFile     = "bitwizard/v1/file"
 )
 
 var (
@@ -102,27 +105,41 @@ func (p KDFParams) Validate() error {
 	return nil
 }
 
-// MasterKeys are the two independent keys derived from a master password.
+// MasterKeys are the independent keys derived from a master password. Knowing one of
+// them reveals nothing about the others.
 type MasterKeys struct {
-	// Auth is sent to the server to authenticate. It reveals nothing about KEK.
+	// Auth is sent to the server to authenticate.
 	Auth []byte
 	// KEK wraps the vault key. It never leaves the client.
 	KEK []byte
+	// Backup is given to the server so that it can encrypt its backups in a way that
+	// the master password alone can open again.
+	Backup []byte
 }
 
-// Zero overwrites both keys. Go's garbage collector may already have copied the
+// Zero overwrites the keys. Go's garbage collector may already have copied the
 // memory, so this is best effort.
 func (k *MasterKeys) Zero() {
 	Zero(k.Auth)
 	Zero(k.KEK)
+	Zero(k.Backup)
 }
 
 // DeriveMasterKeys stretches the password with Argon2id and splits the result into
-// an authentication key and a key-encryption key with HKDF-SHA256.
+// independent keys with HKDF-SHA256.
 //
 // The password is used as the exact bytes given. Callers must pass UTF-8 and should
 // not trim or otherwise alter what the user typed.
 func DeriveMasterKeys(password []byte, p KDFParams) (*MasterKeys, error) {
+	keys, err := deriveKeys(password, p, labelAuth, labelKEK, labelBackup)
+	if err != nil {
+		return nil, err
+	}
+	return &MasterKeys{Auth: keys[0], KEK: keys[1], Backup: keys[2]}, nil
+}
+
+// deriveKeys stretches the password once and derives one key for each label.
+func deriveKeys(password []byte, p KDFParams, labels ...string) ([][]byte, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
@@ -131,15 +148,15 @@ func DeriveMasterKeys(password []byte, p KDFParams) (*MasterKeys, error) {
 	}
 	master := argon2.IDKey(password, p.Salt, p.Time, p.MemKiB, p.Threads, KeySize)
 	defer Zero(master)
-	auth, err := hkdf.Key(sha256.New, master, nil, labelAuth, KeySize)
-	if err != nil {
-		return nil, err
+	keys := make([][]byte, len(labels))
+	for i, label := range labels {
+		key, err := hkdf.Key(sha256.New, master, nil, label, KeySize)
+		if err != nil {
+			return nil, err
+		}
+		keys[i] = key
 	}
-	kek, err := hkdf.Key(sha256.New, master, nil, labelKEK, KeySize)
-	if err != nil {
-		return nil, err
-	}
-	return &MasterKeys{Auth: auth, KEK: kek}, nil
+	return keys, nil
 }
 
 // AuthHash is what the server stores instead of the authentication key, so that a
