@@ -4,10 +4,14 @@ permissions: { contents: read }
 jobs:
   firefox:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix: { kind: [app, control], until: [load, commit], keep: ['1', '0'] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - run: make build && cd e2e && npm ci && npx playwright install --with-deps firefox
-      - run: cd e2e && BROWSERS=firefox npx playwright test hang.spec.js --reporter=line --trace=off
+      - run: cd e2e && npx playwright test hang.spec.js --project=firefox --reporter=line --trace=off
+        env: { KIND: '${{ matrix.kind }}', UNTIL: '${{ matrix.until }}', KEEP: '${{ matrix.keep }}' }
