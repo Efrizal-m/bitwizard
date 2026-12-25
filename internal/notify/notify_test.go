@@ -27,6 +27,9 @@ import (
 
 const topic = "bitwizard-k3v9x2m7q8w4"
 
+// The times in messages must not depend on where the server is.
+func init() { time.Local = time.UTC }
+
 type bench struct {
 	*Notifier
 	t       *testing.T
@@ -645,8 +648,8 @@ func TestAServiceSaysHowLongToWait(t *testing.T) {
 func TestASilentServiceHoldsUpNobody(t *testing.T) {
 	telegram, ntfy := newTelegram(t), newNtfy(t)
 	b := newBench(t, telegram)
-	b.connectTelegram(telegram)
 	b.connectNtfy(ntfy)
+	b.connectTelegram(telegram)
 	b.turn()
 	telegram.sent, ntfy.silent = nil, make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -657,7 +660,7 @@ func TestASilentServiceHoldsUpNobody(t *testing.T) {
 	// Shutting down does not wait for it either, and is not held against it.
 	cancel()
 	<-done
-	if s := b.status().Channels[1]; s.Problem != "" || s.Waiting != 1 {
+	if s := b.status().Channels[0]; s.Problem != "" || s.Waiting != 1 {
 		t.Errorf("status = %+v", s)
 	}
 }

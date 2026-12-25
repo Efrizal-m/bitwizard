@@ -92,7 +92,6 @@ func check(ch *api.NotifyChannel) error {
 // through a link, which the notifier waits for in the background, or with a code that has
 // gone out through the channel. That way a channel is only in use if messages arrive.
 func (n *Notifier) Connect(ctx context.Context, ch api.NotifyChannel, zone string, by Event) error {
-	ch.Name, ch.ChatID = "", 0
 	if err := check(&ch); err != nil {
 		return err
 	}

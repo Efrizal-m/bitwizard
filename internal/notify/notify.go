@@ -505,7 +505,7 @@ func (n *Notifier) deliverTo(ctx context.Context, kind string) {
 		if err != nil && ctx.Err() != nil {
 			return // shutting down is not a failure of the channel
 		}
-		if _, now, _ := n.channel(ctx, kind); now == nil || *now != *ch {
+		if _, now, _ := n.channel(context.WithoutCancel(ctx), kind); now == nil || *now != *ch {
 			continue // it was replaced while this was under way, so this is for the new one
 		}
 		if !n.note(ctx, kind, next.ID, err) || err != nil {
