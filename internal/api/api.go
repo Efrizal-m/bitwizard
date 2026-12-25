@@ -26,6 +26,7 @@ const (
 	CodeRateLimited    = "rate_limited"
 	CodeNotInitialized = "not_initialized"
 	CodeInitialized    = "already_initialized"
+	CodeCrossOrigin    = "cross_origin"
 	CodeInternal       = "internal"
 )
 
@@ -68,13 +69,27 @@ type LoginRequest struct {
 	Email      string `json:"email"`
 	AuthKey    []byte `json:"auth_key"`
 	DeviceName string `json:"device_name"`
+	// Web asks for a browser session: the token is set as an HttpOnly cookie and left
+	// out of the response, so page scripts never see it.
+	Web bool `json:"web,omitempty"`
 }
 
 type LoginResponse struct {
-	SessionToken    string                `json:"session_token"`
+	SessionToken    string                `json:"session_token,omitempty"`
 	SessionID       string                `json:"session_id"`
 	ExpiresAt       int64                 `json:"expires_at"`
 	UserID          string                `json:"user_id"`
+	KDF             vaultcrypto.KDFParams `json:"kdf"`
+	WrappedVaultKey []byte                `json:"wrapped_vault_key"`
+}
+
+// SessionInfo describes the caller's own session. A browser that still holds its
+// session cookie after a reload uses it to unlock again with the master password alone.
+type SessionInfo struct {
+	SessionID       string                `json:"session_id"`
+	ExpiresAt       int64                 `json:"expires_at"`
+	UserID          string                `json:"user_id"`
+	Email           string                `json:"email"`
 	KDF             vaultcrypto.KDFParams `json:"kdf"`
 	WrappedVaultKey []byte                `json:"wrapped_vault_key"`
 }
