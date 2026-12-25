@@ -266,6 +266,12 @@ input[type="range"] { flex: 1; min-width: 6rem; min-height: 2.75rem; accent-colo
 pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mask { letter-spacing: 0.2em; }
 
+/* A two-factor code stands on a line that runs out together with the code. */
+.live { display: inline-grid; gap: 0.125rem; min-height: 1.75rem; }
+.live .code { font-size: 1.25rem; font-weight: 600; }
+.timeline { height: 2px; background: var(--pen); transform-origin: left; animation: run-out linear forwards; }
+@keyframes run-out { from { transform: scaleX(var(--from)); } to { transform: scaleX(0); } }
+
 /* A form shares the item page's ruling, so editing does not move anything around. */
 .sheet { gap: 0 !important; }
 .sheet h1, .sheet .choice { margin-bottom: 1.25rem; }
@@ -424,4 +430,5 @@ dialog form { display: grid; gap: 1rem; }
 
 @media (prefers-reduced-motion: reduce) {
   .counting::after { animation: none; }
+  .timeline { animation-timing-function: steps(6); }
 }

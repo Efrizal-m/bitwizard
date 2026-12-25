@@ -14,6 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
@@ -28,6 +31,28 @@ const (
 	methodPut    = "PUT"
 	methodDelete = "DELETE"
 )
+
+// serverURL checks the address of a server and tidies it up. Plain http is only accepted
+// for loopback addresses unless allowInsecure is set, because the authentication key and
+// session token would otherwise cross the network in the clear.
+func serverURL(raw string, allowInsecure bool) (string, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("invalid server URL %q (expected https://host[:port])", raw)
+	}
+	if u.Scheme == "http" && !allowInsecure && !isLoopback(u.Hostname()) {
+		return "", fmt.Errorf("refusing plain http to %s: use https, or pass --insecure if the link is already protected (for example by a VPN)", u.Host)
+	}
+	return u.String(), nil
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
 
 // APIError is a non-2xx answer from the server.
 type APIError struct {

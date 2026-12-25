@@ -8,29 +8,46 @@ import (
 	"time"
 )
 
-// webSession asks the server to keep the session token in an HttpOnly cookie, out of
-// reach of page scripts and of this module.
-const webSession = true
-
-// API sends requests to the origin the page was loaded from. The browser attaches the
-// session cookie by itself, so Token stays empty.
+// API sends requests through the browser's fetch.
 type API struct {
 	BaseURL string
 	Token   string
+	// cookies means that the session token is in an HttpOnly cookie, out of reach of page
+	// scripts and of this module. Token stays empty then.
+	cookies bool
 }
 
 // NewBrowserAPI returns a client for the page's own origin.
 func NewBrowserAPI() *API {
-	return &API{BaseURL: js.Global().Get("location").Get("origin").String()}
+	return &API{BaseURL: js.Global().Get("location").Get("origin").String(), cookies: true}
 }
+
+// NewExtensionAPI returns a client for a browser extension, which is no part of the
+// server's origin. It keeps the session token itself, like the command-line client.
+func NewExtensionAPI(server string) (*API, error) {
+	base, err := serverURL(server, false)
+	if err != nil {
+		return nil, err
+	}
+	return &API{BaseURL: base}, nil
+}
+
+func (a *API) cookieSession() bool { return a.cookies }
 
 func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	headers := map[string]any{}
 	opts := map[string]any{
-		"method": method, "credentials": "same-origin", "cache": "no-store", "redirect": "error",
+		"method": method, "credentials": "omit", "cache": "no-store", "redirect": "error", "headers": headers,
 		"signal": js.Global().Get("AbortSignal").Call("timeout", limit.Milliseconds()),
+	}
+	if a.cookies {
+		opts["credentials"] = "same-origin"
+	}
+	if a.Token != "" {
+		headers["Authorization"] = "Bearer " + a.Token
 	}
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -38,9 +55,9 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 			return err
 		}
 		opts["body"] = string(raw)
-		opts["headers"] = map[string]any{"Content-Type": "application/json"}
+		headers["Content-Type"] = "application/json"
 	}
-	resp, err := await(js.Global().Call("fetch", path, opts))
+	resp, err := await(js.Global().Call("fetch", a.BaseURL+path, opts))
 	if err != nil {
 		return &UnreachableError{Err: err}
 	}

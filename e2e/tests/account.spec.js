@@ -1,32 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
-import { createServer } from 'node:https';
-import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
-import { test, expect, watch, visit, Server, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
+import { test, expect, watch, visit, Server, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, enableTwoFactor, secureServer, passOn, totp, email, master } from './helpers.js';
 import { FakeGoogle, clientID, clientSecret } from './google.js';
 
 const fixture = join(import.meta.dirname, '..', '..', 'internal', 'client', 'testdata', 'bitwarden.json');
-
-/** Turns two-factor sign-in on and returns the key and the recovery codes. */
-async function enableTwoFactor(page) {
-  await openAccount(page, 'Verifikasi dua langkah');
-  await page.getByRole('button', { name: 'Aktifkan' }).click();
-  await expect(page.getByRole('img', { name: 'Kode QR' })).toBeVisible();
-  const key = await page.locator('.key').innerText();
-  await page.getByLabel('Master password').fill(master);
-  await page.getByLabel('Kode', { exact: true }).fill(totp(key, 5)); // too far ahead
-  await page.getByRole('button', { name: 'Aktifkan' }).click();
-  await expect(page.getByRole('alert')).toContainText('Kode tidak cocok');
-  await page.getByLabel('Kode', { exact: true }).fill(totp(key));
-  await page.getByRole('button', { name: 'Aktifkan' }).click();
-  await expect(page.getByRole('heading', { name: 'Kode pemulihan' })).toBeVisible();
-  const codes = await page.locator('.codes li').allInnerTexts();
-  expect(codes).toHaveLength(8);
-  await page.getByRole('button', { name: 'Sudah saya catat' }).click();
-  await expect(page.getByText('Tersisa 8 kode pemulihan.')).toBeVisible();
-  return { key, codes };
-}
 
 async function signOut(page) {
   await page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Akun' }).click();
@@ -322,23 +299,11 @@ test('exports to an encrypted file and to a readable one', async ({ page, server
   await next.dispose();
 });
 
-// Tailscale Serve ends TLS in front of the server and passes these headers on. Phones get
-// the vault this way.
+// Phones get the vault this way, through Tailscale Serve.
 test('works over HTTPS behind a proxy, with a cookie that never leaves HTTPS', async ({ server, browser, contextOptions }) => {
   await server.restart({ BITWIZARD_TRUST_PROXY: '1' });
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=localhost',
-    '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(server.home, 'key.pem'), '-out', join(server.home, 'cert.pem')], { stdio: 'ignore' });
-  const read = (name) => readFileSync(join(server.home, name));
-  const proxy = createServer({ key: read('key.pem'), cert: read('cert.pem') }, (req, res) => {
-    const headers = { ...req.headers, 'x-forwarded-host': req.headers.host, 'x-forwarded-proto': 'https', 'x-forwarded-for': '100.101.102.103' };
-    const onward = httpRequest({ port: server.port, host: '127.0.0.1', method: req.method, path: req.url, headers }, (answer) => {
-      res.writeHead(answer.statusCode, answer.headers);
-      answer.pipe(res);
-    });
-    req.pipe(onward);
-  });
-  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
-  const secure = { url: `https://localhost:${proxy.address().port}`, get token() { return server.token; } };
+  const proxy = await secureServer(passOn(server));
+  const secure = { url: `https://localhost:${proxy.port}`, get token() { return server.token; } };
   const context = await browser.newContext({ ...contextOptions, ignoreHTTPSErrors: true });
   const page = await context.newPage();
   const complaints = watch(page, secure);
@@ -359,7 +324,6 @@ test('works over HTTPS behind a proxy, with a cookie that never leaves HTTPS', a
   await tunnel.close();
   expect(complaints).toEqual([]);
   await context.close();
-  proxy.closeAllConnections();
   proxy.close();
 });
 

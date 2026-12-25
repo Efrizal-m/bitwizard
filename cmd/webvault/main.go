@@ -11,73 +11,30 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
-	"syscall/js"
+	"time"
 
-	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/bridge"
 	"github.com/Efrizal-m/bitwizard/internal/client"
 	"github.com/Efrizal-m/bitwizard/internal/totp"
 )
 
-// core holds the signed-in vault. Calls are handled one at a time.
+// core holds the signed-in vault.
 type core struct {
-	mu    sync.Mutex
 	api   *client.API
 	vault *client.Vault
 	// pending is a file that has been read and shown to the user, and not imported yet.
 	pending *client.Import
 }
 
-// Codes for failures that do not come from the server. The page translates codes into
-// messages; the English text is only a fallback.
-const (
-	codeLocked        = "locked"
-	codeWrongPassword = "wrong_password"
-	codeWeakPassword  = "weak_password"
-	codeUnreachable   = "unreachable"
-	codeInvalid       = "invalid"
-)
-
-type failure struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	RetryAfter int    `json:"retry_after,omitempty"`
-}
-
-type reply struct {
-	Result any      `json:"result,omitempty"`
-	Error  *failure `json:"error,omitempty"`
-}
-
-// weakPassword marks a rejection by the master password check.
-type weakPassword struct{ error }
-
-func classify(err error) *failure {
-	var ae *client.APIError
-	var fe *client.FileError
-	var weak weakPassword
-	switch {
-	case errors.As(err, &fe):
-		return &failure{Code: fe.Code, Message: err.Error()}
-	case errors.As(err, &ae):
-		return &failure{Code: ae.Code, Message: ae.Message, RetryAfter: ae.RetryAfter}
-	case errors.As(err, &weak):
-		return &failure{Code: codeWeakPassword, Message: err.Error()}
-	case errors.Is(err, client.ErrLocked):
-		return &failure{Code: codeLocked, Message: err.Error()}
-	case errors.Is(err, client.ErrWrongPassword):
-		return &failure{Code: codeWrongPassword, Message: err.Error()}
-	case errors.Is(err, client.ErrConflict):
-		return &failure{Code: api.CodeConflict, Message: err.Error()}
-	case errors.Is(err, client.ErrNotFound):
-		return &failure{Code: api.CodeNotFound, Message: err.Error()}
-	case client.IsUnreachable(err):
-		return &failure{Code: codeUnreachable, Message: err.Error()}
+// checkPassword refuses passwords that are easy to guess.
+func checkPassword(password string) error {
+	if err := client.CheckMasterPassword(password); err != nil {
+		return &bridge.Error{Code: "weak_password", Err: err}
 	}
-	return &failure{Code: codeInvalid, Message: err.Error()}
+	return nil
 }
 
 // summary is an item without its secrets, for the list.
@@ -192,8 +149,8 @@ func (c *core) export(ctx context.Context, password, filePassword string) (*expo
 	var out *client.Export
 	var err error
 	if filePassword != "" {
-		if err := client.CheckMasterPassword(filePassword); err != nil {
-			return nil, weakPassword{err}
+		if err := checkPassword(filePassword); err != nil {
+			return nil, err
 		}
 		out, err = c.vault.Export(filePassword)
 	} else {
@@ -222,8 +179,8 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		c.vault = v
 		return map[string]string{"email": v.State.Email}, nil
 	case "setup":
-		if err := client.CheckMasterPassword(a.Password); err != nil {
-			return nil, weakPassword{err}
+		if err := checkPassword(a.Password); err != nil {
+			return nil, err
 		}
 		return nil, client.Setup(ctx, c.api, a.Email, a.Password, a.Token)
 	case "checkBackup":
@@ -273,6 +230,12 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		return c.list()
 	case "get":
 		return v.Find(a.ID, true)
+	case "code":
+		e, err := v.Find(a.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		return totp.Now(e.TOTP, time.Now())
 	case "add":
 		return v.Add(ctx, a.Item)
 	case "update":
@@ -290,8 +253,8 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 	case "revokeAll":
 		return nil, c.api.RevokeAllSessions(ctx)
 	case "changePassword":
-		if err := client.CheckMasterPassword(a.Next); err != nil {
-			return nil, weakPassword{err}
+		if err := checkPassword(a.Next); err != nil {
+			return nil, err
 		}
 		return nil, v.ChangePassword(ctx, a.Password, a.Next)
 	case "twoFactor":
@@ -345,34 +308,7 @@ func (c *core) sync(ctx context.Context) error {
 	return err
 }
 
-func (c *core) handle(method, params string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var a args
-	var out reply
-	if err := json.Unmarshal([]byte(params), &a); err != nil {
-		out.Error = &failure{Code: codeInvalid, Message: "malformed parameters"}
-	} else if res, err := c.call(context.Background(), method, a); err != nil {
-		out.Error = classify(err)
-	} else {
-		out.Result = res
-	}
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return `{"error":{"code":"invalid","message":"unencodable result"}}`
-	}
-	return string(raw)
-}
-
 func main() {
 	c := &core{api: client.NewBrowserAPI()}
-	// bitwizardCall(method, paramsJSON, done) answers by calling done(replyJSON). The work
-	// happens on its own goroutine because network calls must not block the event loop.
-	js.Global().Set("bitwizardCall", js.FuncOf(func(_ js.Value, in []js.Value) any {
-		method, params, done := in[0].String(), in[1].String(), in[2]
-		go func() { done.Invoke(c.handle(method, params)) }()
-		return nil
-	}))
-	js.Global().Call("bitwizardReady")
-	select {}
+	bridge.Serve(new(sync.Mutex), c.call)
 }

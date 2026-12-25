@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, email, master } from './helpers.js';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
   await visit(page, server);
@@ -76,6 +76,32 @@ test('shares one vault with the command-line client', async ({ page, server }) =
   expect(await server.cli('get', 'Dari CLI', '--field', 'password')).toBe('dari-web-123');
   expect(await server.cli('get', 'Dari CLI', '--field', 'pin')).toBe('2468');
   expect(await server.cli('get', 'Dari CLI', '--field', 'totp')).toBe('JBSWY3DP');
+});
+
+test('shows the two-factor code of an account, and says so if its secret is wrong', async ({ page, server, context, browserName }) => {
+  const key = 'JBSWY3DPEHPK3PXP';
+  const current = () => [totp(key), totp(key, -1)];
+  await createAccount(page, server);
+  await server.cli('login', '--server', server.url, '--email', email);
+  await server.cli('add', '--name', 'GitHub', '--username', 'budi', '--totp', key);
+  await server.cli('add', '--name', 'Bank', '--username', 'budi', '--totp', `otpauth://totp/Bank?secret=${key}&digits=8`);
+  expect(current()).toContain(await server.cli('get', 'GitHub', '--field', 'code'));
+  await page.getByRole('button', { name: 'Sinkronkan' }).click();
+  await openItem(page, 'Bank');
+  await expect(page.locator('.live .code')).toHaveText(/^\d{8}$/);
+  await openItem(page, 'GitHub');
+  const code = page.locator('.live .code');
+  await expect(code).toHaveText(/^\d{3} \d{3}$/);
+  expect(current()).toContain((await code.innerText()).replace(' ', ''));
+  if (browserName === 'chromium') await context.grantPermissions(['clipboard-write'], { origin: server.url });
+  await page.getByRole('button', { name: 'Salin kode verifikasi' }).click();
+  await page.getByText('Kode verifikasi tersalin.').click(); // which takes the message away
+  await expect(page.getByText('Kode verifikasi tersalin.')).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Ubah' }).click();
+  await page.getByLabel('Secret TOTP', { exact: true }).fill('kode 0189');
+  await page.getByRole('button', { name: 'Simpan' }).click();
+  await expect(page.getByText('Secret ini tidak bisa dipakai untuk membuat kode.')).toBeVisible();
 });
 
 test('an open item follows a change made elsewhere', async ({ page, server }) => {
