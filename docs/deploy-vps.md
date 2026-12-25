@@ -70,7 +70,9 @@ Smoke test (`deploy/smoke.sh`) selalu berjalan:
 - memastikan web vault ikut tersaji dan permintaan dari situs lain ditolak,
 - membuat akun, login sebagai dua perangkat, menambah, mengubah, membuang, dan memulihkan item,
 - memastikan password yang salah ditolak dan salinan lokal tetap terbaca saat server mati,
-- memastikan tidak ada plaintext di file database maupun log server,
+- membuat backup, lalu memulihkannya di server kedua hanya dengan file itu dan master password,
+- mengekspor vault dan mengimpornya lagi,
+- memastikan tidak ada plaintext di database, log server, backup, maupun file ekspor,
 - lalu menghapus semuanya.
 
 Tes ini tidak menyentuh data service yang sebenarnya, jadi aman dijalankan di VPS yang sudah dipakai.
@@ -78,9 +80,10 @@ Tes ini tidak menyentuh data service yang sebenarnya, jadi aman dijalankan di VP
 Dengan `deploy` dicentang, `deploy/install.sh` kemudian:
 
 - membuat user sistem `bitwizard` tanpa shell,
-- memasang `bitwizardd` dan `bwz` ke `/usr/local/bin`,
+- memasang `bitwizardd` dan `bwz` ke `/usr/local/bin`, dan `bitwizard-tailscale` ke `/usr/local/sbin`,
 - memasang unit systemd `bitwizard` dengan pembatasan hak akses,
-- menyalin database lama ke `/var/lib/bitwizard/backups` sebelum memperbarui,
+- menyalin database dan binary lama ke `/var/backups/bitwizard` sebelum memperbarui, dan menyimpan lima
+  salinan terakhir,
 - menyalakan service di `127.0.0.1:8222` dengan data di `/var/lib/bitwizard`.
 
 Pengaturan tambahan bisa ditaruh di `/etc/bitwizard/bitwizard.env`, misalnya
@@ -88,8 +91,8 @@ Pengaturan tambahan bisa ditaruh di `/etc/bitwizard/bitwizard.env`, misalnya
 
 ## Membuat akun dan memakainya dari laptop
 
-Service hanya mendengarkan di `127.0.0.1`, jadi tidak terbuka ke internet. Sampai VPN atau TLS
-disiapkan di tahap M3, cara memakainya dari laptop adalah lewat terowongan SSH:
+Service hanya mendengarkan di `127.0.0.1`, jadi tidak terbuka ke internet. Untuk membuat akun, buka
+terowongan SSH dari laptop:
 
 ```sh
 ssh -N -L 8222:127.0.0.1:8222 root@ALAMAT_VPS
@@ -113,4 +116,31 @@ bwz setup --server http://127.0.0.1:8222 --email kamu@example.com
 bwz login --server http://127.0.0.1:8222 --email kamu@example.com
 ```
 
-HP belum bisa memakai cara ini. Itu menunggu VPN atau HTTPS di tahap M3.
+Setelah akun dibuat, dua hal lagi sebaiknya langsung disiapkan:
+
+- [akses dari HP dan laptop tanpa terowongan](akses-hp.md), dengan menjalankan `bitwizard-tailscale`,
+- [backup ke Google Drive](backup.md), karena tanpa itu backup hanya ada di server ini.
+
+## Kembali ke versi sebelumnya
+
+Versi lama tidak bisa membuka database yang sudah diperbarui oleh versi baru, jadi keduanya dikembalikan
+bersama-sama. Perubahan yang dibuat setelah upgrade ikut hilang.
+
+```sh
+ls /var/backups/bitwizard                       # pilih salinan dari sebelum upgrade
+cd /var/backups/bitwizard/TANGGAL-JAM
+systemctl stop bitwizard
+rm /var/lib/bitwizard/bitwizard.db*
+cp -a bitwizard.db* /var/lib/bitwizard/
+install -m 0755 bitwizardd bwz /usr/local/bin/
+systemctl start bitwizard
+```
+
+## HP dan kode pemulihan sama-sama hilang
+
+Verifikasi dua langkah bisa dimatikan dari server oleh orang yang punya akses root. Vault tetap terkunci
+dengan master password.
+
+```sh
+runuser -u bitwizard -- bitwizardd disable-2fa --data-dir /var/lib/bitwizard
+```

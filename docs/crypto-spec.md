@@ -1,8 +1,9 @@
 # Spesifikasi kripto BitWizard, format versi 1
 
-Dokumen ini menjelaskan semua operasi kriptografi yang dilakukan klien. Implementasinya ada di
-`internal/vaultcrypto`. Server tidak pernah menjalankan satu pun operasi di bawah ini selain
-menghitung hash kunci autentikasi.
+Dokumen ini menjelaskan bagaimana BitWizard melindungi isi vault. Operasinya dijalankan klien, dan
+implementasinya ada di `internal/vaultcrypto`. Server tidak pernah memegang kunci yang bisa membuka
+vault. Yang dihitung server hanya hash untuk memeriksa login, enkripsi file backup, dan enkripsi
+rahasianya sendiri.
 
 ## Primitif
 
@@ -25,20 +26,22 @@ master password (byte UTF-8 persis seperti diketik)
         v
    master key  (hanya ada sesaat di memori klien)
         |
-        +-- HKDF-SHA256(info = "bitwizard/v1/auth") -> kunci autentikasi  (dikirim ke server saat login)
+        +-- HKDF-SHA256(info = "bitwizard/v1/auth")   -> kunci autentikasi  (dikirim ke server saat login)
         |
-        +-- HKDF-SHA256(info = "bitwizard/v1/kek")  -> kunci pembungkus   (tidak pernah dikirim)
-                                                            |
-                                                            v
-                                      membungkus vault key (32 byte acak, dibuat klien)
-                                                            |
-                                                            v
-                                              mengenkripsi setiap item
+        +-- HKDF-SHA256(info = "bitwizard/v1/backup") -> kunci backup       (diserahkan ke server)
+        |
+        +-- HKDF-SHA256(info = "bitwizard/v1/kek")    -> kunci pembungkus   (tidak pernah dikirim)
+                                                              |
+                                                              v
+                                        membungkus vault key (32 byte acak, dibuat klien)
+                                                              |
+                                                              v
+                                                mengenkripsi setiap item
 ```
 
 HKDF dipakai dengan salt kosong, karena master key sudah acak seragam. Label `info` yang berbeda
-membuat kedua sub-kunci saling bebas: mengetahui kunci autentikasi tidak membantu menebak kunci
-pembungkus.
+membuat sub-kuncinya saling bebas: mengetahui kunci autentikasi atau kunci backup tidak membantu menebak
+kunci pembungkus.
 
 ### Parameter Argon2id
 
@@ -72,6 +75,8 @@ diubah tanpa terdeteksi. Konteksnya:
 |---|---|---|
 | Vault key | kunci pembungkus | `"bitwizard/v1/vault-key" 0x00 user_id` |
 | Item | vault key | `"bitwizard/v1/item" 0x00 user_id 0x00 item_id` |
+| File backup atau ekspor | kunci file | `"bitwizard/v1/file" 0x00 baris_header` |
+| Rahasia milik server | kunci server | `"bitwizard/v1/server-secret" 0x00 nama` |
 
 `user_id` dan `item_id` adalah 32 karakter heksadesimal yang dibuat klien. Karena ID ikut
 diautentikasi, server tidak bisa menukar ciphertext dua item atau memindahkan ciphertext ke akun
@@ -111,8 +116,55 @@ dengan rahasia server), sehingga jawaban prelogin tidak membocorkan ada tidaknya
 ## Ganti master password
 
 Klien menurunkan kunci baru dari password baru dengan salt baru, membungkus ulang vault key yang
-sama, lalu mengirim kunci autentikasi lama sebagai bukti bersama kunci autentikasi baru dan vault
-key terbungkus yang baru. Item tidak dienkripsi ulang. Server mencabut semua sesi lain.
+sama, lalu mengirim kunci autentikasi lama sebagai bukti bersama kunci autentikasi baru, kunci backup
+baru, dan vault key terbungkus yang baru. Item tidak dienkripsi ulang. Server mencabut semua sesi lain.
+
+## File backup dan ekspor
+
+Keduanya berupa file teks dua baris:
+
+```
+{"format":"bitwizard-backup","version":1,"created_at":1798164000000,"kdf":{...}}
+<base64 dari satu envelope>
+```
+
+Baris pertama adalah header yang bisa dibaca siapa saja: jenis file, waktu dibuat, dan parameter
+Argon2id beserta salt. Baris itu diautentikasi byte demi byte sebagai konteks envelope, jadi tidak bisa
+diubah tanpa terdeteksi. Parameter Argon2id di header tunduk pada batas yang sama seperti di atas.
+
+| | `bitwizard-backup` | `bitwizard-export` |
+|---|---|---|
+| Dibuat oleh | server, setiap hari | klien, atas permintaan pengguna |
+| Dibuka dengan | master password saat backup dibuat | password yang dipilih saat mengekspor |
+| Label HKDF | `bitwizard/v1/backup` | `bitwizard/v1/export` |
+| Isi | akun, item yang masih terenkripsi, setelan verifikasi dua langkah, log keamanan, koneksi Drive | item yang sudah didekripsi |
+
+Server butuh kunci backup supaya bisa menulis backup tanpa ditemani. Kunci itu diserahkan klien sesudah
+login atau membuka vault, disertai kunci autentikasi sebagai bukti. Yang bisa dibuka dengan kunci itu
+hanyalah data yang memang sudah dipegang server; item di dalam backup tetap terkunci oleh vault key.
+
+Pemulihan dilakukan klien: file didekripsi di perangkat, setiap item dicoba dibuka, lalu isinya dikirim
+ke server baru bersama token setup. Server baru tidak pernah menerima master password.
+
+## Verifikasi dua langkah
+
+- Kode mengikuti RFC 6238 dengan HMAC-SHA-1, enam angka, dan langkah 30 detik. Secret-nya 20 byte acak
+  yang dibuat klien.
+- Server menerima kode untuk langkah sekarang serta satu langkah sebelum dan sesudahnya. Kode yang sudah
+  dipakai, dan semua kode yang lebih lama, ditolak.
+- Ada delapan kode pemulihan sekali pakai, masing-masing 80 bit acak. Server hanya menyimpan
+  `SHA-256("bitwizard/v1/recovery-code" 0x00 kode)`.
+- Kode yang salah dihitung sebagai login yang gagal, jadi ikut dibatasi.
+
+Verifikasi dua langkah melindungi login ke server, bukan enkripsinya. Orang yang sudah memegang salinan
+database atau file backup tidak terhalang olehnya.
+
+## Rahasia yang disimpan server
+
+Tiga hal harus bisa dibaca lagi oleh server: secret verifikasi dua langkah, kunci backup, dan koneksi ke
+Google Drive. Ketiganya disimpan di database dalam envelope, dengan kunci acak 32 byte dari file terpisah
+(`server.key`). Salinan database saja tidak membocorkannya. Orang yang menguasai server bisa membaca
+keduanya, tetapi tetap tidak bisa membuka vault.
 
 ## Test vector
 
@@ -140,4 +192,6 @@ make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
   atau menyajikan kembali versi lama sebuah item yang ciphertext-nya masih sah. Klien belum
   mendeteksi hal itu.
 - Kerahasiaan bergantung pada kekuatan master password. Format ini tidak melindungi password yang
-  lemah dari tebakan offline setelah database bocor.
+  lemah dari tebakan offline setelah database atau file backup bocor.
+- File backup lama tetap terbuka dengan master password lama. Setelah password itu bocor, backup dan
+  ekspor lama harus dihapus. Lihat [backup.md](backup.md).

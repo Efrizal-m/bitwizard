@@ -1,0 +1,20 @@
+/* The two public pages that Google asks for, in the colours of the app. */
+:root {
+  color-scheme: light dark;
+  --cover: #2a2352; --page: #fdfdff; --ink: #1c2140; --ink-soft: #545c80; --rule: #c6d4ec; --margin: #e4606b; --pen: #2347b5;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --cover: #14112a; --page: #1f2339; --ink: #eceefa; --ink-soft: #a9b1d0; --rule: #39416a; --margin: #a94b58; --pen: #9db8ff; }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; padding: clamp(0px, 4vw, 3rem) clamp(0px, 4vw, 2rem); background: var(--cover); color: var(--ink); font: 1.0625rem/1.6 system-ui, sans-serif; }
+main { max-width: 46rem; margin: auto; padding: clamp(1.5rem, 5vw, 3rem) clamp(1.25rem, 5vw, 3rem) clamp(1.5rem, 5vw, 3rem) clamp(2.5rem, 9vw, 5rem);
+  background: linear-gradient(var(--margin), var(--margin)) clamp(1.5rem, 5vw, 3rem) 0 / 1px 100% no-repeat var(--page); border-radius: 6px; }
+main > * { margin: 0 0 1.25rem; }
+main > :last-child { margin-bottom: 0; }
+h1 { display: flex; align-items: center; gap: 0.75rem; font-size: 2rem; line-height: 1.2; }
+h2 { margin-top: 2.25rem; font-size: 1.25rem; line-height: 1.3; }
+li + li { margin-top: 0.5rem; }
+ul { padding-left: 1.25rem; }
+a { color: var(--pen); text-underline-offset: 0.2em; }
+.english { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--rule); color: var(--ink-soft); }
