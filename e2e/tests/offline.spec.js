@@ -116,7 +116,18 @@ test('the copy learns what other devices did, before it is shown', async ({ page
   await expect(page.getByText('Vault terkunci.')).toBeVisible();
   await server.cli('edit', 'Wifi', '--username', 'baru');
   await server.cli('add', '--name', 'Kantor');
+  await page.evaluate(() => {
+    globalThis.firstList = new Promise((resolve) => {
+      new MutationObserver((_, observer) => {
+        const list = document.querySelector('.entries');
+        if (!list?.children.length) return;
+        observer.disconnect();
+        resolve(list.innerText);
+      }).observe(document.getElementById('app'), { childList: true, subtree: true });
+    });
+  });
   await unlock(page);
+  expect(await page.evaluate(() => globalThis.firstList)).toContain('Kantor');
   await openItem(page, 'Kantor');
   await expect(strip(page)).toBeHidden();
   await openItem(page, 'Wifi');
@@ -143,29 +154,17 @@ test('does not wait for a server that never answers, nor believe a proxy without
   });
   await new Promise((resolve) => { silent.listen(server.port, '127.0.0.1', resolve); });
   const before = Date.now();
-  const loaded = page.waitForEvent('load', { timeout: 20_000 }).then(() => console.log(`load after ${Date.now() - before} ms`), () => console.log('no load event'));
-  await page.reload({ waitUntil: 'commit' });
-  const lap = (what) => console.log(`LAP ${what} after ${Date.now() - before} ms`);
-  lap('commit');
-  await expect(page.getByLabel('Master password')).toBeVisible();
-  lap('unlock screen');
-  await page.evaluate(() => { globalThis.beat = []; let last = performance.now(); setInterval(() => { const now = performance.now(); if (now - last > 400) beat.push(`stuck ${Math.round(now - last)} until ${Math.round(now)}`); last = now; }, 100); });
-  lap('evaluated');
-  await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(resolve); }));
-  lap('one frame');
-  await page.getByLabel('Master password').fill(master);
-  lap('filled');
-  await page.getByRole('button', { name: 'Buka kunci' }).click({ noWaitAfter: true });
-  lap('clicked');
-  await expect(strip(page)).toContainText('salinan dari');
-  lap(`open: ${await strip(page).innerText()}`);
-  console.log('LAP', await page.evaluate(() => JSON.stringify([document.readyState, beat, performance.getEntriesByType('resource').map((e) => [e.name.replace(location.origin, ''), Math.round(e.startTime), Math.round(e.duration)])])));
-  expect(Date.now() - before).toBeLessThan(15_000);
+  const elapsed = () => Date.now() - before;
+  await page.reload();
+  await unlock(page);
+  await expect(strip(page)).toContainText('Menghubungi server. Ini salinan dari');
+  expect(elapsed()).toBeLessThan(10_000);
   await openItem(page, 'Wifi'); // while the page is still waiting for an answer
   expect(await revealed(page)).toBe('rumah-12345');
   await expect(strip(page)).toContainText('Server tidak terjangkau', { timeout: 30_000 });
-  await loaded;
-  console.log(asked.join('\n'));
+  expect(elapsed()).toBeLessThan(20_000);
+  // Anything else would keep a browser waiting that has it already.
+  expect(asked.filter((line) => !/^GET \/(sw\.js|api\/v1\/session)? /.test(line))).toEqual([]);
   for (const socket of open) socket.destroy();
   await new Promise((resolve) => { silent.close(resolve); });
 

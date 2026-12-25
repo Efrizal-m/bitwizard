@@ -19,6 +19,10 @@ const started = start();
 started.catch((err) => postMessage({ fatal: String(err) }));
 
 addEventListener('message', async ({ data: { id, method, params } }) => {
-  await started;
+  try {
+    await started;
+  } catch {
+    return; // the page has heard of it already
+  }
   globalThis.bitwizardCall(method, JSON.stringify(params), (reply) => postMessage({ id, reply }));
 });

@@ -131,6 +131,7 @@ export async function offlinePage(app) {
         row('Isi', `${copy.items} item (${formatSize(copy.size)})`),
         row('Terakhir', formatTime(copy.synced_at))),
       problem ? h('p', { class: 'problem' }, 'Salinan ini tidak bisa diperbarui. Periksa sisa ruang di perangkat.') : '',
+      h('p', { class: 'hint' }, 'Browser bisa menghapus salinan ini sendiri kalau ruang di perangkat hampir habis, jadi ini bukan pengganti backup.'),
       appleFirst() || '',
       install() || '',
       h('div', { class: 'actions' }, button('Hapus salinan', null, () => drop(
