@@ -8,6 +8,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"golang.org/x/term"
+
 	"github.com/Efrizal-m/bitwizard/internal/client"
 	"github.com/Efrizal-m/bitwizard/internal/strength"
 )
@@ -22,6 +24,35 @@ var reasons = map[strength.Reason]string{
 	strength.Short:    "too short",
 }
 
+// checkLeaks compares all passwords with the leaked ones, a few at a time.
+func checkLeaks(ctx context.Context, v *client.Vault) error {
+	report, err := v.Health()
+	if err != nil {
+		return err
+	}
+	total, watched := report.Unasked, term.IsTerminal(int(os.Stderr.Fd()))
+	for report.Unasked > 0 {
+		check, err := v.StartLeakCheck(8)
+		if err != nil {
+			return err
+		}
+		if err := check.Fetch(ctx); err != nil {
+			return err
+		}
+		v.Learn(check)
+		if report, err = v.Health(); err != nil {
+			return err
+		}
+		if watched {
+			fmt.Fprintf(os.Stderr, "\rCompared %d of %d passwords", total-report.Unasked, total)
+		}
+	}
+	if watched && total > 0 {
+		fmt.Fprintln(os.Stderr)
+	}
+	return nil
+}
+
 func cmdHealth(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	leaks := fs.Bool("leaks", false, "also compare the passwords with those that Have I Been Pwned has seen in leaks; it gets the first five digits of each password's SHA-1, and your IP address")
@@ -33,18 +64,12 @@ func cmdHealth(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	report, err := s.v.Health()
-	for err == nil && *leaks && report.Unasked > 0 {
-		var check *client.LeakCheck
-		if check, err = s.v.StartLeakCheck(8); err != nil {
-			break
+	if *leaks {
+		if err := checkLeaks(ctx, s.v); err != nil {
+			return err
 		}
-		if err = check.Fetch(ctx); err != nil {
-			break
-		}
-		s.v.Learn(check)
-		report, err = s.v.Health()
 	}
+	report, err := s.v.Health()
 	if err != nil {
 		return err
 	}
