@@ -97,10 +97,17 @@ test('keeps a photo and other files with an item, on every device', async ({ pag
   await expect(files(page)).toHaveCount(4);
   expect((await saved(page, 'Sertifikat (2).pdf')).toString()).toBe('versi lain');
 
+  const place = () => leaf(page).evaluate((el) => Math.round(el.scrollTop));
+  await page.getByRole('button', { name: 'Hapus Sertifikat (2).pdf' }).scrollIntoViewIfNeeded(); // which is further down
+  const before = await place();
   await page.getByRole('button', { name: 'Hapus Sertifikat.pdf' }).click();
   await question.getByRole('button', { name: 'Hapus file' }).click();
   await expect(notice(page)).toContainText('Sertifikat.pdf dihapus.');
   await expect(files(page)).toHaveCount(3);
+  if (test.info().project.name.startsWith('phone')) { // the page stays where it is
+    expect(before).toBeGreaterThan(50);
+    expect(await place()).toBeGreaterThan(50);
+  }
   expect(JSON.parse(await server.cli('files', 'Data diri', '--json')).map(({ name }) => name)).toEqual(['IMG_2027.jpg', 'kode canary-berkas-92.txt', 'Sertifikat (2).pdf']);
 
   // Changing the item leaves them alone, and the list finds it by them.
@@ -134,6 +141,7 @@ test('says which files cannot be attached, and why', async ({ page, server }) =>
   await choose(page, file('lagi.txt', 'a'), file('nanti.txt', 'b'));
   await expect(notice(page)).toContainText('lagi.txt: Server tidak bisa dihubungi.');
   await expect(notice(page)).toContainText('1 file sesudahnya belum diunggah.');
+  await expect(notice(page)).not.toContainText('nanti.txt'); // nobody waits for a second failure
   await expect(files(page)).toHaveCount(1);
   await server.start();
   await choose(page, file('lagi.txt', 'a'));

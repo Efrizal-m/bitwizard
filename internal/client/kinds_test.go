@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestSettingAPartLeavesCopiesAlone(t *testing.T) {
+	original := ItemData{Type: TypeCard, Details: map[string]string{"pin": "1"}}
+	changed := original
+	if !changed.SetPart("pin", "2") || changed.SetPart("phone", "0812") {
+		t.Error("a card has a PIN and no telephone")
+	}
+	if original.Details["pin"] != "1" || len(changed.Details) != 1 || changed.Details["pin"] != "2" {
+		t.Errorf("original %v, changed %v", original.Details, changed.Details)
+	}
+}
+
 func TestExpiryDates(t *testing.T) {
 	for text, want := range map[string]string{
 		"07/28": "2028-07", "7/28": "2028-07", " 07 / 2028 ": "2028-07", "07-28": "2028-07", "0728": "2028-07", "072028": "2028-07",
@@ -85,17 +96,17 @@ func TestCardsAndIdentities(t *testing.T) {
 func TestOddCardsFromElsewhere(t *testing.T) {
 	_, v := signedIn(t)
 	// Written by another program: a number that is no text, an expiry date that is none, a
-	// brand that the number does not tell, and something new.
+	// brand that the number does not tell, a field that would fit another type, and something new.
 	im := readImport(t, v, `{"encrypted":false,"items":[
 		{"type":3,"name":"","card":{"number":"1946 0000 0000 1234","brand":"GPN","expMonth":7,"expYear":"2028","chip":"ya"},"fields":[{"name":"pin","value":"111222","type":1}]},
-		{"type":3,"name":"Lama","card":{"brand":"Visa","expMonth":"13","expYear":"28"}},
+		{"type":3,"name":"Lama","card":{"brand":"Visa","expMonth":"13","expYear":"28"},"fields":[{"name":"NPWP","value":"5","type":0}]},
 		{"type":4,"name":"","identity":{"firstName":"Siti","city":"Bandung","state":"Jawa Barat","postalCode":"40115","country":"ID","company":"PT Maju"},
 			"fields":[{"name":"Tanggal lahir","value":"21 Juli","type":0},{"name":"npwp","value":"09.254","type":1}]},
 		{"type":4,"name":"Kosong","identity":null}]}`, "")
 	want := []ItemData{
 		{Type: TypeCard, Name: "•••• 1234", Details: map[string]string{"number": "1946000000001234", "expires": "2028-07", "pin": "111222"},
 			Fields: []Field{{"chip", "ya", true}, {"Jenis kartu", "GPN", false}}},
-		{Type: TypeCard, Name: "Lama", Fields: []Field{{"Jenis kartu", "Visa", false}, {"Berlaku sampai bulan", "13", false}, {"Berlaku sampai tahun", "28", false}}},
+		{Type: TypeCard, Name: "Lama", Fields: []Field{{"Jenis kartu", "Visa", false}, {"Berlaku sampai bulan", "13", false}, {"Berlaku sampai tahun", "28", false}, {"NPWP", "5", false}}},
 		{Type: TypeIdentity, Name: "Siti", Details: map[string]string{"full_name": "Siti", "address": "Bandung\nJawa Barat 40115\nID", "tax_id": "09.254"},
 			Fields: []Field{{"Perusahaan", "PT Maju", false}, {"Tanggal lahir", "21 Juli", false}}},
 		{Type: TypeIdentity, Name: "Kosong"},
