@@ -133,6 +133,7 @@ type args struct {
 	ClientID     string             `json:"client_id"`
 	ClientSecret string             `json:"client_secret"`
 	File         string             `json:"file"`
+	WithDrive    bool               `json:"with_drive"`
 }
 
 // twoFactorSecret is a new secret in the forms that the page shows it in.
@@ -236,7 +237,7 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return describe(b), client.Recover(ctx, c.api, b, a.Token)
+		return describe(b), client.Recover(ctx, c.api, b, a.Token, a.WithDrive)
 	case "login":
 		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.Code, a.Device)
 		if err != nil {

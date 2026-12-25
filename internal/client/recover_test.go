@@ -66,6 +66,35 @@ func TestTwoFactorEndToEnd(t *testing.T) {
 	}
 }
 
+func TestARehearsalLeavesGoogleDriveAlone(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	v := e.login("laptop")
+	mustSync(t, v)
+	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
+		t.Fatalf("backup: %+v, %v", s, err)
+	}
+	file, err := v.API.LatestBackup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBackup([]byte(file.Content), testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Snapshot.Drive = &api.DriveConnection{ClientID: "id", ClientSecret: "secret", RefreshToken: "token", Account: testEmail}
+	for _, withDrive := range []bool{false, true} { // leaving it out once must not spoil the backup
+		next := newEnv(t)
+		if err := Recover(ctx, next.api(), b, next.token, withDrive); err != nil {
+			t.Fatal(err)
+		}
+		status, err := next.backups.Status(ctx)
+		if err != nil || status.Drive.Connected != withDrive {
+			t.Errorf("recover with Drive = %t: status = %+v, %v", withDrive, status, err)
+		}
+	}
+}
+
 func TestRecoverAVaultOnANewServer(t *testing.T) {
 	old := newEnv(t)
 	old.setup()
@@ -101,13 +130,13 @@ func TestRecoverAVaultOnANewServer(t *testing.T) {
 
 	next := newEnv(t)
 	next.clock.Advance(time.Hour)
-	if err := Recover(ctx, next.api(), b, "wrong"); !IsCode(err, api.CodeUnauthorized) {
+	if err := Recover(ctx, next.api(), b, "wrong", true); !IsCode(err, api.CodeUnauthorized) {
 		t.Fatalf("recover with a wrong setup token: %v", err)
 	}
-	if err := Recover(ctx, next.api(), b, next.token+"\n"); err != nil {
+	if err := Recover(ctx, next.api(), b, next.token+"\n", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := Recover(ctx, next.api(), b, next.token); !IsCode(err, api.CodeInitialized) {
+	if err := Recover(ctx, next.api(), b, next.token, true); !IsCode(err, api.CodeInitialized) {
 		t.Fatalf("recover twice: %v", err)
 	}
 	if _, err := Login(ctx, next.api(), testEmail, testPassword, "", "laptop"); !IsCode(err, api.CodeTOTPRequired) {

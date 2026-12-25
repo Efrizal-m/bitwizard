@@ -2,7 +2,7 @@
 import { h, busy, formatDay, formatTime } from './dom.js';
 import { explain } from './messages.js';
 import { fileField, form, passwordField, saveFile, textField } from './forms.js';
-import { copyButton, squares } from './secrets.js';
+import { copyButton } from './secrets.js';
 
 const GUIDE = 'https://github.com/Efrizal-m/bitwizard/blob/main/docs/backup.md';
 const POLL_EVERY = 3000;
@@ -66,7 +66,7 @@ function showDrive(app, place, status, show) {
     const { user_code: code, url, expires_at: until } = drive.pending;
     place.replaceChildren(
       h('p', {}, 'Buka ', outside(url, url.replace(/^https?:\/\/(www\.)?/, '')), ' di perangkat mana pun, masukkan kode ini, lalu setujui izinnya.'),
-      h('div', { class: 'usercode' }, squares(code), copyButton(app, 'Kode', code)),
+      h('div', { class: 'usercode' }, h('p', { class: 'code', translate: 'no' }, code), copyButton(app, 'Kode', code)),
       h('p', { class: 'hint' }, `Menunggu persetujuanmu di Google. Kode berlaku sampai ${formatTime(until)}.`));
     // Ask again for as long as this page stays open.
     setTimeout(async () => {

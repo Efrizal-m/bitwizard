@@ -55,7 +55,7 @@ export class FakeGoogle {
     switch (url.pathname) {
       case '/device/code':
         if (form.get('client_id') !== clientID) return send(401, { error: 'invalid_client' });
-        return send(200, { device_code: 'device-1', user_code: 'GQVQ-JKEC', verification_url: 'https://www.google.com/device', expires_in: 1800, interval: 5 });
+        return send(200, { device_code: 'device-1', user_code: 'GQV-QJK-ECWX', verification_url: 'https://www.google.com/device', expires_in: 1800, interval: 5 });
       case '/token':
         if (form.get('client_secret') !== clientSecret) return send(401, { error: 'invalid_client' });
         if (form.has('device_code') && this.approval !== 'approved') return send(this.approval === 'authorization_pending' ? 428 : 403, { error: this.approval });

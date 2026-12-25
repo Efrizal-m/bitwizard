@@ -96,7 +96,7 @@ test('backs up to Google Drive, and a new server takes over from there', async (
   await addLogin(page, { name: 'Bank', username: 'budi', password: 'pin-1234' });
   await toList(page);
   await expect(page.getByText('Backup hanya ada di server ini.')).toBeVisible();
-  const { key } = await enableTwoFactor(page);
+  const { key, codes } = await enableTwoFactor(page);
 
   await openAccount(page, 'Backup');
   const connect = async (id) => {
@@ -108,7 +108,7 @@ test('backs up to Google Drive, and a new server takes over from there', async (
   await connect('salah');
   await expect(page.getByRole('alert').filter({ hasText: 'Google tidak mengenali client ini' })).toBeVisible();
   await connect(clientID);
-  await expect(page.locator('.usercode')).toContainText('G');
+  await expect(page.locator('.usercode')).toContainText('GQV-QJK-ECWX');
   await expect(page.getByRole('link', { name: 'google.com/device' })).toHaveAttribute('href', 'https://www.google.com/device');
   google.approval = 'approved';
   await expect(page.getByText('Terhubung sebagai budi@gmail.com.')).toBeVisible({ timeout: 20_000 });
@@ -177,6 +177,27 @@ test('backs up to Google Drive, and a new server takes over from there', async (
   expect(complaints).toEqual([]);
   await context.close();
   await next.dispose();
+
+  // A rehearsal on a third server must not touch the backups in Drive.
+  const third = await Server.another({ BITWIZARD_TEST_GOOGLE_URL: google.url });
+  const rehearsal = await browser.newContext(contextOptions);
+  const spare = await rehearsal.newPage();
+  await spare.goto(third.url);
+  await spare.getByRole('button', { name: 'Pulihkan dari backup' }).click();
+  await spare.getByLabel('Token setup').fill(third.token);
+  await spare.getByLabel('File backup').setInputFiles(file);
+  await spare.getByLabel('Master password').fill(master);
+  await spare.getByLabel('Teruskan backup ke Google Drive').uncheck();
+  await spare.getByRole('button', { name: 'Pulihkan' }).click();
+  await expect(spare.getByText('sudah dipulihkan: 2 item.')).toBeVisible();
+  await spare.getByLabel('Master password').fill(master);
+  await spare.getByRole('button', { name: 'Masuk' }).click();
+  await spare.getByLabel('Kode verifikasi').fill(codes[0]);
+  await spare.getByRole('button', { name: 'Lanjutkan' }).click();
+  await toList(spare);
+  await expect(spare.getByText('Backup hanya ada di server ini.')).toBeVisible();
+  await rehearsal.close();
+  await third.dispose();
   google.stop();
 });
 

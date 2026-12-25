@@ -95,6 +95,14 @@ func OpenBackup(data []byte, password string) (*Backup, error) {
 
 // Recover puts a backup into a server that has no account yet. Sign in afterwards as
 // before, with the same master password and two-factor codes.
-func Recover(ctx context.Context, a *API, b *Backup, setupToken string) error {
-	return a.doSlow(ctx, methodPost, api.Prefix+"/recover", api.RecoverRequest{SetupToken: trimToken(setupToken), Snapshot: *b.Snapshot}, nil)
+//
+// With withDrive the server also takes over the connection to Google Drive and carries on
+// with the backups there. Leave it out for a rehearsal: two servers on one connection
+// overwrite each other's backup of the day, and disconnecting one disconnects both.
+func Recover(ctx context.Context, a *API, b *Backup, setupToken string, withDrive bool) error {
+	snap := *b.Snapshot
+	if !withDrive {
+		snap.Drive = nil
+	}
+	return a.doSlow(ctx, methodPost, api.Prefix+"/recover", api.RecoverRequest{SetupToken: trimToken(setupToken), Snapshot: snap}, nil)
 }

@@ -76,16 +76,20 @@ export function recoverScreen(app) {
   const token = tokenField();
   const file = fileField('File backup', { hint: 'Yang terbaru dari folder BitWizard Backup di Google Drive.' });
   const password = passwordField('Master password', { hint: 'Yang berlaku saat backup itu dibuat.' });
+  // Two servers on one connection would overwrite each other's backup of the day.
+  const drive = h('input', { type: 'checkbox', checked: true });
   cover(app, [
     h('p', { class: 'lead' }, 'Backup dibuka di browser ini. Master password tidak dikirim ke server.'),
     form({
-      fields: [token.row, file.row, password.row],
+      fields: [token.row, file.row, password.row,
+        h('div', {}, h('label', { class: 'check' }, drive, 'Teruskan backup ke Google Drive'),
+          h('p', { class: 'hint' }, 'Hilangkan centangnya kalau ini hanya latihan dan server yang lama masih berjalan.'))],
       submit: 'Pulihkan', working: 'Memulihkan\u2026',
       errors: { ...wrongToken, wrong_password: 'Master password tidak cocok dengan backup ini, atau filenya rusak.', file_unknown: 'Ini bukan file backup BitWizard.' },
       extra: h('button', { type: 'button', class: 'plain', onclick: () => setupScreen(app) }, 'Batal'),
       async action() {
         const backup = await app.vault.call('recover', {
-          file: await file.input.files[0].text(), password: password.input.value, token: token.input.value,
+          file: await file.input.files[0].text(), password: password.input.value, token: token.input.value, with_drive: drive.checked,
         });
         app.email = backup.email;
         loginScreen(app, `Backup ${formatTime(backup.created_at)} sudah dipulihkan: ${backup.items} item. Masuk untuk membukanya.`);

@@ -57,7 +57,8 @@ Files
   export     write the vault to a file     [--out FILE] [--plain]
   backup     show the server's backups     [--now] [--download FILE]
   recover    set up a new server from a    FILE --server URL [--setup-token-file FILE]
-             backup, or test the backup    FILE --check
+             backup, or test the backup         [--without-drive]
+                                           FILE --check
 
 REF is an item's name, its ID, or the first characters of its ID.
 

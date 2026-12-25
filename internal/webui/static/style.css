@@ -337,7 +337,8 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 .codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0 2rem; font: 600 1.125rem/1 "Atkinson Mono", ui-monospace, monospace; counter-reset: code; }
 .codes li { counter-increment: code; display: flex; gap: 1rem; padding: 0.875rem 0; border-bottom: 1px solid var(--rule); }
 .codes li::before { content: counter(code); font: 400 0.875rem/1.3 "Atkinson Next", sans-serif; color: var(--ink-soft); }
-.usercode { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.usercode { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.usercode .code { font-size: 1.75rem; font-weight: 600; }
 
 .devices li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
 .devices li:first-child { border-top: 1px solid var(--rule); }
