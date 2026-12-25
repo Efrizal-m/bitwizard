@@ -98,7 +98,9 @@ async function change(method, params) {
     if (err.code === 'unauthorized') await forget();
     throw err;
   } finally {
-    if (opened) await keepCopy(); // also after a conflict, which brings the newer version
+    // Also after a conflict, which brings the newer version. Should it fail, the next sync
+    // fetches the item again.
+    if (opened) await keepCopy().catch(() => {});
   }
 }
 

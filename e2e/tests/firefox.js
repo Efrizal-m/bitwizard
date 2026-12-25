@@ -50,16 +50,6 @@ export class Firefox extends Web {
     await promisify(execFile)('xdotool', ['search', '--sync', '--onlyvisible', '--class', 'firefox', 'windowactivate', '--sync']);
   }
 
-  /** Runs a script in the browser's own window. */
-  async inside(script) {
-    await this.ask('/moz/context', { context: 'chrome' });
-    try {
-      return await this.ask('/execute/sync', { script, args: [] });
-    } finally {
-      await this.ask('/moz/context', { context: 'content' });
-    }
-  }
-
   async dispose() {
     await this.ask('', undefined, 'DELETE').catch(() => {});
     this.driver.kill();

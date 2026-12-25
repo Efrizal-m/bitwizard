@@ -147,6 +147,9 @@ menyembunyikan menunya dan membuat pengguna mengkliknya tanpa sadar.
 Popup hanya bisa berbicara dengan skrip latar, dan skrip latar hanya menjawab halaman milik ekstensi
 sendiri. Skrip di halaman web paling jauh bisa melaporkan "ada login yang baru dikirim".
 
+Naikkan `version` di `extension/manifest.json` setiap kali paketnya berubah. Mozilla menolak menandatangani
+versi yang sama dua kali.
+
 ```sh
 make build extension
 cd e2e && npm ci && npx playwright install chromium
