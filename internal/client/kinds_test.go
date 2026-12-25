@@ -103,7 +103,7 @@ func TestOddCardsFromElsewhere(t *testing.T) {
 	if !reflect.DeepEqual(im.Items, want) || im.Cards != 2 || im.Identities != 2 {
 		t.Errorf("import:\n got %+v\nwant %+v", im.Items, want)
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != 4 {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != 4 {
 		t.Errorf("imported %d, %v", n, err)
 	}
 	if _, err := v.ReadImport([]byte(`{"encrypted":false,"items":[{"type":3,"name":"x","card":"bukan objek"}]}`), ""); err == nil {

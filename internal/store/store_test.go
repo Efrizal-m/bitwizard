@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -132,28 +134,28 @@ func TestItemRevisions(t *testing.T) {
 	u := addUser(t, s)
 	a, b := vaultcrypto.NewID(), vaultcrypto.NewID()
 
-	ia, err := s.CreateItem(ctx, u.ID, a, []byte("a1"), 10)
+	ia, err := s.CreateItem(ctx, u.ID, NewItem{ID: a, Blob: []byte("a1")}, 10)
 	if err != nil || ia.Rev != 1 {
 		t.Fatalf("create a: %+v, %v", ia, err)
 	}
-	ib, _ := s.CreateItem(ctx, u.ID, b, []byte("b1"), 11)
+	ib, _ := s.CreateItem(ctx, u.ID, NewItem{ID: b, Blob: []byte("b1")}, 11)
 	if ib.Rev != 2 {
 		t.Fatalf("second item rev = %d, want 2", ib.Rev)
 	}
-	if _, err := s.CreateItem(ctx, u.ID, a, []byte("dup"), 12); !errors.Is(err, ErrExists) {
+	if _, err := s.CreateItem(ctx, u.ID, NewItem{ID: a, Blob: []byte("dup")}, 12); !errors.Is(err, ErrExists) {
 		t.Fatalf("duplicate ID: %v", err)
 	}
 
 	// A stale revision is refused and the current item comes back for the caller to merge.
-	ia2, err := s.UpdateItem(ctx, u.ID, a, []byte("a2"), ia.Rev, 20)
+	ia2, err := s.UpdateItem(ctx, u.ID, a, []byte("a2"), nil, ia.Rev, 20)
 	if err != nil || ia2.Rev != 3 || ia2.UpdatedAt != 20 || ia2.CreatedAt != 10 {
 		t.Fatalf("update: %+v, %v", ia2, err)
 	}
-	cur, err := s.UpdateItem(ctx, u.ID, a, []byte("stale"), ia.Rev, 21)
+	cur, err := s.UpdateItem(ctx, u.ID, a, []byte("stale"), nil, ia.Rev, 21)
 	if !errors.Is(err, ErrConflict) || cur == nil || cur.Rev != 3 || string(cur.Blob) != "a2" {
 		t.Fatalf("stale update: %+v, %v", cur, err)
 	}
-	if _, err := s.UpdateItem(ctx, u.ID, vaultcrypto.NewID(), []byte("x"), 1, 22); !errors.Is(err, ErrNotFound) {
+	if _, err := s.UpdateItem(ctx, u.ID, vaultcrypto.NewID(), []byte("x"), nil, 1, 22); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update of unknown item: %v", err)
 	}
 
@@ -165,7 +167,7 @@ func TestItemRevisions(t *testing.T) {
 	if again, err := s.TrashItem(ctx, u.ID, a, 4, 31); err != nil || again.Rev != 4 {
 		t.Fatalf("second trash: %+v, %v", again, err)
 	}
-	if _, err := s.UpdateItem(ctx, u.ID, a, []byte("x"), 4, 32); !errors.Is(err, ErrTrashed) {
+	if _, err := s.UpdateItem(ctx, u.ID, a, []byte("x"), nil, 4, 32); !errors.Is(err, ErrTrashed) {
 		t.Fatalf("update in trash: %v", err)
 	}
 	re, err := s.RestoreItem(ctx, u.ID, a, 4, 33)
@@ -178,7 +180,7 @@ func TestItemRevisions(t *testing.T) {
 	if err != nil || pu.Rev != 6 || pu.Blob != nil || pu.PurgedAt == nil {
 		t.Fatalf("purge: %+v, %v", pu, err)
 	}
-	if _, err := s.UpdateItem(ctx, u.ID, b, []byte("x"), 6, 41); !errors.Is(err, ErrNotFound) {
+	if _, err := s.UpdateItem(ctx, u.ID, b, []byte("x"), nil, 6, 41); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update of purged item: %v", err)
 	}
 
@@ -198,9 +200,9 @@ func TestPurgeTrashedBefore(t *testing.T) {
 	s := open(t)
 	u := addUser(t, s)
 	old, recent, kept := vaultcrypto.NewID(), vaultcrypto.NewID(), vaultcrypto.NewID()
-	s.CreateItem(ctx, u.ID, old, []byte("old"), 1)
-	s.CreateItem(ctx, u.ID, recent, []byte("recent"), 2)
-	s.CreateItem(ctx, u.ID, kept, []byte("kept"), 3)
+	s.CreateItem(ctx, u.ID, NewItem{ID: old, Blob: []byte("old")}, 1)
+	s.CreateItem(ctx, u.ID, NewItem{ID: recent, Blob: []byte("recent")}, 2)
+	s.CreateItem(ctx, u.ID, NewItem{ID: kept, Blob: []byte("kept")}, 3)
 	s.TrashItem(ctx, u.ID, old, 1, 100)
 	s.TrashItem(ctx, u.ID, recent, 2, 900)
 
@@ -301,10 +303,10 @@ func TestAudit(t *testing.T) {
 func TestCreateItemsIsAllOrNothing(t *testing.T) {
 	s := open(t)
 	u := addUser(t, s)
-	if _, err := s.CreateItem(ctx, u.ID, "taken", []byte("x"), 5); err != nil {
+	if _, err := s.CreateItem(ctx, u.ID, NewItem{ID: "taken", Blob: []byte("x")}, 5); err != nil {
 		t.Fatal(err)
 	}
-	batch := []NewItem{{"one", []byte("1")}, {"two", []byte("2")}, {"taken", []byte("3")}}
+	batch := []NewItem{{ID: "one", Blob: []byte("1")}, {ID: "two", Blob: []byte("2")}, {ID: "taken", Blob: []byte("3")}}
 	if _, err := s.CreateItems(ctx, u.ID, batch, 6); !errors.Is(err, ErrExists) {
 		t.Fatalf("batch with a taken ID: %v", err)
 	}
@@ -413,6 +415,7 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 		"items.purged_at": "erased items are not kept",
 		"audit_events.id": "numbered anew",
 	}
+	blobs := map[string]string{"file-1": "content of an item", "file-2": "content in the trash", "file-3": "erased", "file-4": "waiting for an item"}
 	old := open(t)
 	deleted := int64(44)
 	u := User{ID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(), AuthHash: []byte("auth"),
@@ -430,7 +433,16 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 	if ok, err := old.UseRecoveryCode(ctx, u.ID, []byte("spent"), 66); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if _, err := old.CreateItems(ctx, u.ID, []NewItem{{"kept", []byte("blob")}, {"trashed", []byte("old")}, {"erased", []byte("gone")}}, 40); err != nil {
+	for id, blob := range blobs {
+		if err := old.AddAttachment(ctx, u.ID, id, []byte(blob), 77, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := old.CreateItems(ctx, u.ID, []NewItem{
+		{ID: "kept", Blob: []byte("blob"), Attachments: []string{"file-1"}},
+		{ID: "trashed", Blob: []byte("old"), Attachments: []string{"file-2"}},
+		{ID: "erased", Blob: []byte("gone"), Attachments: []string{"file-3"}},
+	}, 40); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := old.TrashItem(ctx, u.ID, "trashed", 2, deleted); err != nil {
@@ -448,11 +460,30 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 	if _, err := fresh.Snapshot(ctx); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("snapshot of an empty database: %v", err)
 	}
-	if err := fresh.Restore(ctx, snap); err != nil {
+	if len(snap.Attachments) != 2 {
+		t.Fatalf("attachments in the snapshot: %+v", snap.Attachments)
+	}
+	content := func(a Attachment) ([]byte, error) { return old.AttachmentBlob(ctx, u.ID, a.ID) }
+	lost := errors.New("lost")
+	if err := fresh.Restore(ctx, snap, func(a Attachment) ([]byte, error) {
+		if a.ID == snap.Attachments[1].ID {
+			return nil, lost
+		}
+		return content(a)
+	}); !errors.Is(err, lost) {
+		t.Fatalf("restore without one of the attachments: %v", err)
+	}
+	if n, _ := fresh.CountUsers(ctx); n != 0 {
+		t.Fatal("a restore that failed has left something behind")
+	}
+	if err := fresh.Restore(ctx, snap, content); err != nil {
 		t.Fatal(err)
 	}
-	if err := fresh.Restore(ctx, snap); !errors.Is(err, ErrInitialized) {
+	if err := fresh.Restore(ctx, snap, content); !errors.Is(err, ErrInitialized) {
 		t.Fatalf("restore over an existing account: %v", err)
+	}
+	if _, err := old.DeleteLooseAttachments(ctx, 100); err != nil { // no backup has those
+		t.Fatal(err)
 	}
 
 	tables, _ := dump(t, old, "sqlite_master")
@@ -485,6 +516,105 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 			t.Errorf("%s changed on its way through a snapshot:\nbefore %v\nafter  %v", name, kept, after)
 		}
 	}
+}
+
+func TestAttachmentsBelongToItems(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	add := func(id string, size int, now int64) error {
+		return s.AddAttachment(ctx, u.ID, id, make([]byte, size), now, 100)
+	}
+	there := func(want string) {
+		t.Helper()
+		var got []string
+		for _, id := range []string{"a", "b", "c", "d"} {
+			blob, err := s.AttachmentBlob(ctx, u.ID, id)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+			if err == nil {
+				got = append(got, fmt.Sprintf("%s:%d", id, len(blob)))
+			}
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("there are %v, want %s", got, want)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(add("a", 30, 1))
+	must(add("b", 30, 2))
+	if err := add("b", 1, 3); !errors.Is(err, ErrExists) {
+		t.Errorf("an ID that is taken: %v", err)
+	}
+	it, err := s.CreateItem(ctx, u.ID, NewItem{ID: "item", Blob: []byte("1"), Attachments: []string{"a"}}, 4)
+	must(err)
+
+	// The oldest that no item has taken makes room. Those of items never do.
+	must(add("c", 30, 5))
+	must(add("d", 40, 6))
+	there("a:30 c:30 d:40")
+	if err := add("b", 71, 7); !errors.Is(err, ErrFull) {
+		t.Errorf("more than fits: %v", err)
+	}
+	there("a:30 c:30 d:40") // and nothing was deleted for it
+	must(add("b", 70, 8))
+	there("a:30 b:70")
+
+	// A change names what an item has from now on, or nothing if that stays the same.
+	if _, err := s.UpdateItem(ctx, u.ID, "item", []byte("2"), []string{"a", "c"}, it.Rev, 9); !errors.Is(err, ErrNoAttachment) {
+		t.Errorf("an attachment that is not there: %v", err)
+	}
+	it, err = s.UpdateItem(ctx, u.ID, "item", []byte("2"), nil, it.Rev, 9)
+	must(err)
+	there("a:30 b:70")
+	it, err = s.UpdateItem(ctx, u.ID, "item", []byte("3"), []string{"b"}, it.Rev, 10)
+	must(err)
+	there("b:70")
+	if _, err := s.CreateItem(ctx, u.ID, NewItem{ID: "thief", Blob: []byte("x"), Attachments: []string{"b"}}, 11); !errors.Is(err, ErrNoAttachment) {
+		t.Errorf("the attachment of another item: %v", err)
+	}
+	if _, err := s.UpdateItem(ctx, u.ID, "item", []byte("4"), []string{}, it.Rev-1, 12); !errors.Is(err, ErrConflict) {
+		t.Errorf("an outdated change: %v", err)
+	}
+	there("b:70")
+
+	// Being forgotten takes a while, and the trash longer.
+	must(add("a", 5, 20))
+	if n, err := s.DeleteLooseAttachments(ctx, 20); n != 0 || err != nil {
+		t.Errorf("%d deleted too early, %v", n, err)
+	}
+	if n, err := s.DeleteLooseAttachments(ctx, 21); n != 1 || err != nil {
+		t.Errorf("%d deleted, %v", n, err)
+	}
+	it, err = s.TrashItem(ctx, u.ID, "item", it.Rev, 30)
+	must(err)
+	there("b:70")
+	it, err = s.RestoreItem(ctx, u.ID, "item", it.Rev, 31)
+	must(err)
+	it, err = s.UpdateItem(ctx, u.ID, "item", []byte("5"), []string{}, it.Rev, 32)
+	must(err)
+	there("")
+
+	must(add("c", 5, 40))
+	must(add("d", 6, 40))
+	it, err = s.UpdateItem(ctx, u.ID, "item", []byte("6"), []string{"c"}, it.Rev, 41)
+	must(err)
+	other, err := s.CreateItem(ctx, u.ID, NewItem{ID: "other", Blob: []byte("x"), Attachments: []string{"d"}}, 42)
+	must(err)
+	_, err = s.PurgeItem(ctx, u.ID, "item", it.Rev, 43)
+	must(err)
+	there("d:6")
+	_, err = s.TrashItem(ctx, u.ID, "other", other.Rev, 44)
+	must(err)
+	if n, err := s.PurgeTrashedBefore(ctx, 45, 46); n != 1 || err != nil {
+		t.Errorf("%d purged, %v", n, err)
+	}
+	there("")
 }
 
 // Databases made by the first release have to open unchanged with this one.

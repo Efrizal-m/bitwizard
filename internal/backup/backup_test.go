@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -84,8 +86,19 @@ func (b *bench) must(err error) {
 
 func (b *bench) addItem(blob string) {
 	b.t.Helper()
-	_, err := b.Store.CreateItem(ctx, b.user.ID, vaultcrypto.NewID(), []byte(blob), b.now.UnixMilli())
+	_, err := b.Store.CreateItem(ctx, b.user.ID, store.NewItem{ID: vaultcrypto.NewID(), Blob: []byte(blob)}, b.now.UnixMilli())
 	b.must(err)
+}
+
+// latest returns the name and the content of the newest backup on the server.
+func (b *bench) latest() (string, []byte) {
+	b.t.Helper()
+	name, file, err := b.Latest()
+	b.must(err)
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	b.must(err)
+	return name, data
 }
 
 func (b *bench) status() *api.BackupStatus {
@@ -142,24 +155,125 @@ func TestBackupOpensWithTheMasterPasswordAndRevealsNothingElse(t *testing.T) {
 	b.addItem("ciphertext-of-an-item")
 	b.must(b.Run(ctx))
 
-	file, err := b.Latest()
-	b.must(err)
-	if file.Name != "bitwizard-2027-01-31.bitwizard" {
-		t.Errorf("name = %q", file.Name)
+	name, file := b.latest()
+	if name != "bitwizard-2027-01-31.bitwizard" {
+		t.Errorf("name = %q", name)
 	}
-	if info, _ := os.Stat(filepath.Join(b.Dir, file.Name)); info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(filepath.Join(b.Dir, name)); info.Mode().Perm() != 0o600 {
 		t.Errorf("backup file mode = %v", info.Mode())
 	}
-	if strings.Contains(file.Content, "budi@example.com") {
+	if bytes.Contains(file, []byte("budi@example.com")) {
 		t.Error("the e-mail address is readable in the backup")
 	}
-	snap := openFile(t, []byte(file.Content))
+	snap := openFile(t, file)
 	if snap.Account.Email != "budi@example.com" || len(snap.Items) != 1 || string(snap.Items[0].Blob) != "ciphertext-of-an-item" {
 		t.Errorf("snapshot = %+v", snap)
 	}
-	if s := b.status(); s.LastAt != b.now.UnixMilli() || s.Size != int64(len(file.Content)) || s.Problem != "" || s.Drive.Connected {
+	if s := b.status(); s.LastAt != b.now.UnixMilli() || s.Size != int64(len(file)) || s.Problem != "" || s.Drive.Connected {
 		t.Errorf("status = %+v", s)
 	}
+}
+
+// addFile adds an item with one attachment.
+func (b *bench) addFile(itemID, fileID, blob string) {
+	b.t.Helper()
+	b.must(b.Store.AddAttachment(ctx, b.user.ID, fileID, []byte(blob), b.now.UnixMilli(), 1<<30))
+	_, err := b.Store.CreateItem(ctx, b.user.ID, store.NewItem{ID: itemID, Blob: []byte("item"), Attachments: []string{fileID}}, b.now.UnixMilli())
+	b.must(err)
+}
+
+// files returns the contents of the attachments in a backup, by ID.
+func files(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	f, err := vaultcrypto.ParseFile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := openFile(t, data).Attachments
+	if len(list) != len(f.Parts) {
+		t.Fatalf("the backup lists %d attachments and has %d", len(list), len(f.Parts))
+	}
+	out := map[string]string{}
+	for i, a := range list {
+		blob, err := vaultcrypto.DecodePart(f.Parts[i])
+		if err != nil || int64(len(blob)) != a.Size {
+			t.Fatalf("attachment %+v has %d bytes, %v", a, len(blob), err)
+		}
+		out[a.ID] = string(blob)
+	}
+	return out
+}
+
+func TestBackupsHoldAttachments(t *testing.T) {
+	g := newFakeGoogle(t)
+	b := newBench(t, g).withAccount()
+	b.connect()
+	b.must(b.Run(ctx))
+	if _, file := b.latest(); !bytes.HasPrefix(file, []byte(`{"format":"bitwizard-backup","version":1,`)) || bytes.Count(file, []byte("\n")) != 2 {
+		t.Errorf("without attachments a backup starts with %.60q", file) // which older programs can read
+	}
+
+	large := strings.Repeat("besar", 1_000_000)
+	b.addFile("one", "a", "kecil")
+	b.now = b.now.Add(time.Second)
+	b.addFile("two", "b", large)
+	b.must(b.Store.AddAttachment(ctx, b.user.ID, "c", []byte("belum dipakai"), 1, 1<<30))
+	b.must(b.Run(ctx))
+	name, file := b.latest()
+	want := map[string]string{"a": "kecil", "b": large}
+	if got := files(t, file); !reflect.DeepEqual(got, want) {
+		t.Errorf("attachments in the backup: %d", len(got))
+	}
+	if s := b.status(); s.Size != int64(len(file)) || s.Problem != "" {
+		t.Errorf("status = %+v", s)
+	}
+	if got := g.inFolder(); !bytes.Equal(got[name], file) {
+		t.Errorf("Google Drive has %d bytes, the server %d", len(got[name]), len(file))
+	}
+
+	// While the backup is being written, one attachment makes way for another.
+	changes := 0
+	swap := func(times int) {
+		changes = 0
+		b.attachment = func(ctx context.Context, userID, id string) ([]byte, error) {
+			if changes++; changes <= times {
+				b.must(b.Store.AddAttachment(ctx, userID, fmt.Sprint("new-", changes), []byte("pengganti"), 1, 1<<30))
+				it, err := b.Store.UpdateItem(ctx, userID, "one", []byte("item"), []string{fmt.Sprint("new-", changes)}, b.rev("one"), 1)
+				b.must(err)
+				if it.Rev == 0 {
+					t.Error("the item did not change")
+				}
+			}
+			return b.Store.AttachmentBlob(ctx, userID, id)
+		}
+	}
+	swap(2)
+	b.must(b.Run(ctx))
+	_, file = b.latest()
+	if got := files(t, file); len(got) != 2 || got["new-2"] != "pengganti" || got["b"] != large {
+		t.Errorf("after changes during the backup: %d attachments", len(got))
+	}
+	// If that never ends, the last good backup stays.
+	swap(1000)
+	var p *Problem
+	if err := b.Run(ctx); !errors.Is(err, errGone) || errors.As(err, &p) || b.status().Problem != api.CodeBackupFailed {
+		t.Errorf("a vault that never stops changing: %v, %+v", err, b.status())
+	}
+	if _, still := b.latest(); !bytes.Equal(still, file) {
+		t.Error("a backup that failed has replaced the last good one")
+	}
+	if entries, _ := os.ReadDir(b.Dir); len(entries) != 1 {
+		t.Errorf("a backup that failed has left something behind: %v", entries)
+	}
+}
+
+// rev returns the revision of an item.
+func (b *bench) rev(id string) int64 {
+	b.t.Helper()
+	items, _, err := b.Store.ItemsSince(ctx, b.user.ID, 0)
+	b.must(err)
+	i := slices.IndexFunc(items, func(it store.Item) bool { return it.ID == id })
+	return items[i].Rev
 }
 
 func TestSchedule(t *testing.T) {
@@ -252,7 +366,9 @@ func TestOldFilesAreCleanedUp(t *testing.T) {
 		t.Errorf("directory holds %v", entries)
 	}
 
-	day := func(s string) driveFile { return driveFile{ID: s, Name: "bitwizard-" + s + ".bitwizard"} }
+	day := func(s string) driveFile {
+		return driveFile{ID: s, Name: "bitwizard-" + s + ".bitwizard", Size: "1000"}
+	}
 	now := time.Date(2027, 3, 31, 12, 0, 0, 0, time.UTC)
 	var recent []driveFile
 	for i := range 40 {
@@ -269,6 +385,19 @@ func TestOldFilesAreCleanedUp(t *testing.T) {
 	}
 	if old := outdated(stale, now); len(old) != 2 || old[0].ID != "2026-05-02" || old[1].ID != "2026-05-01" {
 		t.Errorf("of 9 stale files, outdated: %v", old)
+	}
+	// Large backups do not fill the user's Google Drive, but a week of them always stays.
+	for i := range recent {
+		recent[i].Size = "40000000"
+	}
+	if old := outdated(recent, now); len(old) != 40-12 || old[0].ID != "2027-03-19" {
+		t.Errorf("of 40 files of 40 MB, %d are outdated: %v", len(old), old)
+	}
+	for i := range recent {
+		recent[i].Size = "100000000"
+	}
+	if old := outdated(recent, now); len(old) != 40-keepRemoteLast {
+		t.Errorf("of 40 files of 100 MB, %d are outdated", len(old))
 	}
 }
 
@@ -301,14 +430,14 @@ func TestConnectGoogleDriveAndUpload(t *testing.T) {
 	}
 
 	b.must(b.Run(ctx))
-	latest, _ := b.Latest()
-	if got := g.inFolder(); len(got) != 1 || string(got[latest.Name]) != latest.Content {
+	latest, file := b.latest()
+	if got := g.inFolder(); len(got) != 1 || !bytes.Equal(got[latest], file) {
 		t.Fatalf("Drive holds %d files", len(got))
 	}
 	// Another backup on the same day replaces the file; the next day adds one.
 	b.addItem("more")
 	b.must(b.Run(ctx))
-	if got := g.inFolder(); len(got) != 1 || len(openFile(t, got[latest.Name]).Items) != 1 {
+	if got := g.inFolder(); len(got) != 1 || len(openFile(t, got[latest]).Items) != 1 {
 		t.Fatalf("after a second backup: %d files", len(got))
 	}
 	b.now = b.now.Add(24 * time.Hour)
@@ -472,8 +601,8 @@ func TestTroubleWithGoogleDrive(t *testing.T) {
 				t.Fatalf("error %v, status %+v; want problem %q", err, s, tc.want)
 			}
 			// Whatever Google does, there is a backup on the server.
-			if _, err := b.Latest(); err != nil || s.LastAt != b.now.UnixMilli() {
-				t.Errorf("no local backup: %v, %+v", err, s)
+			if _, file := b.latest(); len(file) == 0 || s.LastAt != b.now.UnixMilli() {
+				t.Errorf("no local backup: %+v", s)
 			}
 			g.set(func() { g.trouble = nil })
 			if err := b.Run(ctx); err != nil || b.status().Problem != "" || len(g.inFolder()) != 1 {
@@ -499,8 +628,8 @@ func TestRecoverOnAnotherServer(t *testing.T) {
 	}
 
 	fresh := newBench(t, g) // has a server key of its own
-	fresh.must(fresh.Recover(ctx, openFile(t, file)))
-	if err := fresh.Recover(ctx, openFile(t, file)); !errors.Is(err, store.ErrInitialized) {
+	fresh.must(fresh.Recover(ctx, openFile(t, file), nil))
+	if err := fresh.Recover(ctx, openFile(t, file), nil); !errors.Is(err, store.ErrInitialized) {
 		t.Fatalf("recovering twice: %v", err)
 	}
 	u, err := fresh.Store.FirstUser(ctx)

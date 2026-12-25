@@ -80,6 +80,12 @@ func cmdImport(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("To import: %d logins, %d cards, %d identities and %d notes.\n", im.Logins, im.Cards, im.Identities, im.Notes)
+	if im.Files > 0 {
+		fmt.Printf("They have %d files.\n", im.Files)
+	}
+	if im.FilesBroken > 0 {
+		fmt.Printf("%d files are damaged and are left out.\n", im.FilesBroken)
+	}
 	if im.Converted > 0 {
 		fmt.Printf("%d of the notes were keys, bank accounts or similar; their contents became fields.\n", im.Converted)
 	}
@@ -95,7 +101,7 @@ func cmdImport(ctx context.Context, args []string) error {
 	if *dryRun || len(im.Items) == 0 {
 		return nil
 	}
-	n, err := s.v.Import(ctx, im)
+	n, err := s.v.Import(ctx, im, func(up *client.Upload) error { return up.Send(ctx, s.v.API) })
 	if saveErr := s.save(); err == nil {
 		err = saveErr
 	}
@@ -133,7 +139,7 @@ func cmdExport(ctx context.Context, args []string) error {
 		if pwErr != nil {
 			return pwErr
 		}
-		ex, err = s.v.Export(pw)
+		ex, err = s.v.Export(pw, func(id string) ([]byte, error) { return s.v.API.Attachment(ctx, id) })
 	}
 	if err != nil {
 		return err
@@ -155,6 +161,16 @@ func cmdExport(ctx context.Context, args []string) error {
 	fmt.Fprintf(os.Stderr, "Exported %d items to %s.\n", ex.Items, map[bool]string{true: "standard output", false: name}[name == "-"])
 	if ex.Broken > 0 {
 		fmt.Fprintf(os.Stderr, "%d items could not be decrypted and are missing.\n", ex.Broken)
+	}
+	if ex.Files > 0 {
+		fmt.Fprintf(os.Stderr, "Their %d files are in it as well.\n", ex.Files)
+	}
+	if ex.FilesMissing > 0 {
+		reason := "the server cannot be reached, or they are damaged"
+		if *plain {
+			reason = "the format has no place for them; save them with `bwz files`"
+		}
+		fmt.Fprintf(os.Stderr, "%d files of the items are missing: %s.\n", ex.FilesMissing, reason)
 	}
 	if *plain {
 		fmt.Fprintln(os.Stderr, "Anyone who gets this file can read every password in it. Delete it when you are done.")
@@ -196,7 +212,7 @@ func cmdBackup(ctx context.Context, args []string) error {
 	if status.LastAt == 0 {
 		fmt.Println("Newest backup: none yet")
 	} else {
-		fmt.Printf("Newest backup: %s (%d KB)\n", when(status.LastAt), (status.Size+1023)/1024)
+		fmt.Printf("Newest backup: %s (%s)\n", when(status.LastAt), kilobytes(status.Size))
 	}
 	switch {
 	case !status.Drive.Connected:
@@ -207,14 +223,14 @@ func cmdBackup(ctx context.Context, args []string) error {
 		fmt.Printf("Google Drive:  %s (%s)\n", when(status.Drive.LastAt), status.Drive.Account)
 	}
 	if *download != "" {
-		file, err := s.v.API.LatestBackup(ctx)
+		name, data, err := s.v.API.LatestBackup(ctx)
 		if err != nil {
 			return err
 		}
-		if err := writeNew(*download, []byte(file.Content)); err != nil {
+		if err := writeNew(*download, data); err != nil {
 			return err
 		}
-		fmt.Printf("Saved %s as %s.\n", file.Name, *download)
+		fmt.Printf("Saved %s as %s.\n", name, *download)
 	}
 	if status.Problem != "" {
 		return fmt.Errorf("backups are failing since %s: %s (%s)", when(status.ProblemSince), status.ProblemMessage, status.Problem)
@@ -252,6 +268,9 @@ func cmdRecover(ctx context.Context, args []string) error {
 	fmt.Printf("Backup of %s from %s: %d items, and %d in the trash.\n", b.Snapshot.Account.Email, when(b.Snapshot.CreatedAt), b.Items, b.Trashed)
 	if b.Broken > 0 {
 		fmt.Printf("%d of them cannot be decrypted.\n", b.Broken)
+	}
+	if b.Files+b.FilesBroken > 0 {
+		fmt.Printf("They have %d files, of which %d are missing or damaged.\n", b.Files+b.FilesBroken, b.FilesBroken)
 	}
 	if *check {
 		return nil

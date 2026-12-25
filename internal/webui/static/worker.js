@@ -18,11 +18,20 @@ async function start() {
 const started = start();
 started.catch((err) => postMessage({ fatal: String(err) }));
 
-addEventListener('message', async ({ data: { id, method, params } }) => {
+addEventListener('message', async ({ data: { id, method, params, file } }) => {
   try {
     await started;
   } catch {
     return; // the page has heard of it already
   }
-  globalThis.bitwizardCall(method, JSON.stringify(params), (reply) => postMessage({ id, reply }));
+  let bytes;
+  try {
+    bytes = file && new Uint8Array(await file.arrayBuffer());
+  } catch (err) { // it was moved, or it is in the cloud and does not come from there
+    postMessage({ id, reply: JSON.stringify({ error: { code: 'file_unreadable', message: String(err) } }) });
+    return;
+  }
+  globalThis.bitwizardCall(method, JSON.stringify(params), (reply, content) => {
+    postMessage({ id, reply, content }, content ? [content.buffer] : []);
+  }, bytes);
 });

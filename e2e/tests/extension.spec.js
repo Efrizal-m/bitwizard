@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect, allow, connect, email, fillSignIn, master, pause, press, seed } from './extension.js';
 import { enableTwoFactor, formerPasswords, openAccount, signIn, totp } from './helpers.js';
 
@@ -376,6 +378,8 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   test.slow();
   await seed(server, [shop]);
   await server.cli('add', '--type', 'card', '--name', 'Debit', '--field', 'number=4111 1111 1111 1111', '--field', 'expires=07/99', '--field', 'code=123');
+  writeFileSync(join(server.home, 'struk.txt'), 'lunas');
+  await server.cli('files', 'Debit', '--add', join(server.home, 'struk.txt'));
   await connect(chrome);
   chrome.sites = { 'toko.example': forms.login };
   await chrome.context.grantPermissions(['clipboard-read'], { origin: 'https://toko.example' });
@@ -384,6 +388,8 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   await popup.getByLabel('Cari di semua item').fill('visa'); // a card is found by what it is
   await popup.getByRole('button', { name: /^Debit/ }).click();
   await expect(popup.locator('.lines')).toContainText('07/99');
+  await expect(popup.locator('.lines')).toContainText('struk.txt (1 KB)');
+  await expect(popup.locator('.lines')).toContainText('Buka item ini di web vault');
   await expect(popup.getByRole('button', { name: 'Isi di halaman ini' })).toBeHidden(); // that is for logins
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   await popup.getByRole('button', { name: 'Salin nomor kartu' }).click();

@@ -284,6 +284,10 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 .past .mask { position: relative; width: max-content; }
 .past .mask::after { content: ""; position: absolute; left: -0.25em; right: 0; top: 54%; height: 2px; border-radius: 1px; background: currentcolor; transform: rotate(-1.5deg); }
 
+.attached { flex: 1; min-width: 0; }
+.attached li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; }
+.attached li + li { border-top: 1px solid var(--rule); }
+
 /* A two-factor code stands on a line that runs out together with the code. */
 .live { display: inline-grid; gap: 0.125rem; min-height: 1.75rem; }
 .live .code { font-size: 1.25rem; font-weight: 600; }
@@ -398,6 +402,15 @@ article form .field > label { padding: 0.625rem 0.75rem 0 0; }
 dialog { width: min(26rem, calc(100vw - 2rem)); padding: 1.5rem; border: 0; border-radius: 4px; background: var(--page); color: var(--ink); }
 dialog::backdrop { background: rgb(20 17 42 / 0.7); }
 dialog form { display: grid; gap: 1rem; }
+
+/* What is in a file gets as much of the screen as there is. */
+.viewer { width: fit-content; min-width: min(26rem, calc(100vw - 1rem)); max-width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 1rem; }
+.viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 1rem; }
+.viewer h2 { overflow-wrap: anywhere; }
+.sight { overflow: auto; }
+.sight canvas { display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 10.5rem); }
+.sight.full canvas { max-width: none; max-height: none; }
+[aria-pressed="true"].plain { background: var(--ink); color: var(--page); }
 
 /* ---- wide screens: an open spread, index on the left page, item on the right ---- */
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -58,6 +59,8 @@ type ItemData struct {
 	Details map[string]string `json:"details,omitempty"`
 	// History holds the former passwords, the latest first. Change keeps it.
 	History []OldPassword `json:"history,omitempty"`
+	// Attachments are the files of the item. Only Attach and Detach change them.
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // Entry is a decrypted item together with the metadata the server keeps for it.
@@ -474,8 +477,9 @@ func (v *Vault) Find(ref string, includeTrash bool) (*Entry, error) {
 	return nil, fmt.Errorf("%q matches %d items (%s); use an ID instead", ref, len(matches), strings.Join(ids, ", "))
 }
 
-// Add encrypts a new item and stores it on the server.
+// Add encrypts a new item and stores it on the server. Files can be attached afterwards.
 func (v *Vault) Add(ctx context.Context, d ItemData) (*Entry, error) {
+	d.Attachments = nil
 	id := vaultcrypto.NewID()
 	blob, err := v.encrypt(id, d, nil)
 	if err != nil {
@@ -488,30 +492,35 @@ func (v *Vault) Add(ctx context.Context, d ItemData) (*Entry, error) {
 	return v.stored(it, id, blob)
 }
 
-// Update replaces an item's contents, except for its history: see Change.
+// Update replaces an item's contents, except for its history and its files: see Change.
 func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, error) {
 	return v.Change(ctx, id, func(stored *ItemData) { *stored = d })
 }
 
 // Change updates an item starting from what is stored. A password that is replaced goes
-// into the item's history, whatever change does to that.
+// into the item's history, whatever change does to that. Its attachments stay as they are.
 //
 // If another device changed the item first, the server refuses, the local copy is
 // refreshed, and ErrConflict is returned.
 func (v *Vault) Change(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
-	return v.rewrite(ctx, id, func(d *ItemData) {
+	return v.rewrite(ctx, id, func(d *ItemData) error {
 		past := append([]OldPassword{{Password: d.Password, ReplacedAt: time.Now().UnixMilli()}}, d.History...)
+		files := d.Attachments
 		change(d)
-		d.History = trimHistory(past, d.Password)
+		d.History, d.Attachments = trimHistory(past, d.Password), files
+		return nil
 	})
 }
 
 // ForgetHistory removes an item's former passwords.
 func (v *Vault) ForgetHistory(ctx context.Context, id string) (*Entry, error) {
-	return v.rewrite(ctx, id, func(d *ItemData) { d.History = nil })
+	return v.rewrite(ctx, id, func(d *ItemData) error {
+		d.History = nil
+		return nil
+	})
 }
 
-func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
+func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData) error) (*Entry, error) {
 	cur, ok := v.State.Items[id]
 	if !ok {
 		return nil, ErrNotFound
@@ -523,7 +532,9 @@ func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData)) 
 	}
 	unknown := unknownParts(doc)
 	d := e.ItemData
-	change(&d)
+	if err := change(&d); err != nil {
+		return nil, err
+	}
 	blob, err := v.encrypt(id, d, unknown)
 	for errors.Is(err, errTooLarge) && len(d.History) > 0 {
 		// What an item used to contain must not keep it from being changed.
@@ -533,8 +544,12 @@ func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData)) 
 	if err != nil {
 		return nil, err
 	}
+	req := api.UpdateItemRequest{Blob: blob, BaseRev: cur.Rev}
+	if ids := attachmentIDs(d.Attachments); !slices.Equal(ids, attachmentIDs(e.Attachments)) {
+		req.Attachments = ids // which makes the server delete the others
+	}
 	var it api.Item
-	err = v.API.do(ctx, methodPut, api.Prefix+"/items/"+id, api.UpdateItemRequest{Blob: blob, BaseRev: cur.Rev}, &it)
+	err = v.API.do(ctx, methodPut, api.Prefix+"/items/"+id, req, &it)
 	if err = v.absorbConflict(err); err != nil {
 		return nil, err
 	}

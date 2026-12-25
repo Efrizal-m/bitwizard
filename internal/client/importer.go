@@ -42,6 +42,13 @@ type Import struct {
 	TooLarge []string `json:"too_large"`
 	// Passkeys names the logins whose passkeys stay behind. BitWizard cannot use them.
 	Passkeys []string `json:"passkeys"`
+	// Files counts the attachments, and FilesBroken those that are damaged and left out.
+	Files       int `json:"files"`
+	FilesBroken int `json:"files_broken"`
+
+	// parts are the encrypted attachments by their ID in the file, and key opens them.
+	parts map[string][]byte
+	key   []byte
 }
 
 const (
@@ -75,9 +82,15 @@ func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
 	// Items in the trash do not count: whoever imports an item again wants it back.
 	existing, _ := v.Entries(false)
 	seen := map[string]bool{}
-	for _, e := range existing {
-		seen[fingerprint(e.ItemData)] = true
+	note := func(d ItemData) {
+		seen[fingerprint(d)] = true
+		d.Attachments = nil // the same without its files, as exports can have it, is nothing new
+		seen[fingerprint(d)] = true
 	}
+	for _, e := range existing {
+		note(e.ItemData)
+	}
+	var space int64
 	items := im.Items
 	im.Items = nil
 	for _, d := range items {
@@ -100,30 +113,69 @@ func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
 		default:
 			im.Logins++
 		}
-		seen[fp] = true
+		note(d)
+		d.Attachments = im.intact(d.Attachments)
+		im.Files += len(d.Attachments)
+		space += spaceFor(d.Attachments)
 		im.Items = append(im.Items, d)
 	}
+	if im.Files > 0 {
+		used, err := v.spaceUsed()
+		if err != nil {
+			return nil, err
+		}
+		if used+space > api.MaxAttachmentTotal {
+			return nil, fileError(api.CodeAttachmentsFull, "the attachments in this file do not fit into the vault any more")
+		}
+	}
 	return im, nil
+}
+
+// intact returns the attachments that can be read, and counts the others.
+func (im *Import) intact(files []Attachment) []Attachment {
+	var out []Attachment
+	for _, a := range files {
+		content, err := im.open(a)
+		vaultcrypto.Zero(content)
+		if err != nil {
+			im.FilesBroken++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// open decrypts an attachment that is in the file.
+func (im *Import) open(a Attachment) ([]byte, error) {
+	sealed, err := vaultcrypto.DecodePart(im.parts[a.ID])
+	if err != nil {
+		return nil, err
+	}
+	return a.open(im.key, sealed, vaultcrypto.FilePartAAD(a.ID))
 }
 
 // Import encrypts the items and stores them on the server. A batch is stored completely
 // or not at all, and all but huge imports fit into one. It returns how many items were
 // stored. After a failure, sync and read the file again: that leaves out what has arrived,
-// even if the server's answer did not.
-func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
+// even if the server's answer did not. send brings an attachment to the server, like
+// Upload.Send.
+func (v *Vault) Import(ctx context.Context, im *Import, send func(*Upload) error) (int, error) {
 	done := 0
+	var next *api.CreateItemRequest // ready to be sent, perhaps with the batch after this one
 	for done < len(im.Items) {
 		var req api.CreateItemsRequest
 		for size := 0; done+len(req.Items) < len(im.Items) && len(req.Items) < api.MaxBatchItems; {
-			id := vaultcrypto.NewID()
-			blob, err := v.encrypt(id, im.Items[done+len(req.Items)], nil)
-			if err != nil {
-				return done, err
+			if next == nil {
+				var err error
+				if next, err = v.importItem(im, im.Items[done+len(req.Items)], send); err != nil {
+					return done, err
+				}
 			}
-			if size += len(blob); size > maxBatchBytes && len(req.Items) > 0 {
+			if size += len(next.Blob); size > maxBatchBytes && len(req.Items) > 0 {
 				break
 			}
-			req.Items = append(req.Items, api.CreateItemRequest{ID: id, Blob: blob})
+			req.Items, next = append(req.Items, *next), nil
 		}
 		var res api.CreateItemsResponse
 		if err := v.API.doSlow(ctx, methodPost, api.Prefix+"/items/batch", req, &res); err != nil {
@@ -141,10 +193,41 @@ func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
 	return done, nil
 }
 
+// importItem encrypts an item. Its attachments, which get new IDs, are sent right away.
+func (v *Vault) importItem(im *Import, d ItemData, send func(*Upload) error) (*api.CreateItemRequest, error) {
+	files := d.Attachments
+	d.Attachments = nil
+	for _, a := range files {
+		content, err := im.open(a)
+		if err != nil {
+			return nil, err
+		}
+		up, err := v.NewUpload(a.Name, content)
+		vaultcrypto.Zero(content)
+		if err != nil {
+			return nil, err
+		}
+		if err := send(up); err != nil {
+			return nil, err
+		}
+		up.Name, up.AddedAt = freeName(d.Attachments, up.Name), cmp.Or(a.AddedAt, up.AddedAt)
+		d.Attachments = append(d.Attachments, up.Attachment)
+	}
+	id := vaultcrypto.NewID()
+	blob, err := v.encrypt(id, d, nil)
+	return &api.CreateItemRequest{ID: id, Blob: blob, Attachments: attachmentIDs(d.Attachments)}, err
+}
+
 // fingerprint identifies an item by what it says. Tags and the favourite mark are left
 // out, because people change those after an import, and so is what the item used to say.
+// Its files count by name and size.
 func fingerprint(d ItemData) string {
 	d.V, d.Tags, d.Favorite, d.History = 0, nil, false, nil
+	files := d.Attachments
+	d.Attachments = nil
+	for _, a := range files {
+		d.Attachments = append(d.Attachments, Attachment{Name: a.Name, Size: a.Size})
+	}
 	doc, _ := json.Marshal(d)
 	return string(doc)
 }
@@ -237,7 +320,11 @@ func parseExport(f *vaultcrypto.SealedFile, password string) (*Import, error) {
 	if password == "" {
 		return nil, fileError(FileNeedsPassword, "this export is encrypted; give the password it was made with")
 	}
-	doc, err := f.Open([]byte(password))
+	key, err := f.DeriveKey([]byte(password))
+	if err != nil {
+		return nil, &FileError{Code: FileDamaged, Err: err}
+	}
+	doc, err := f.OpenWithKey(key)
 	if errors.Is(err, vaultcrypto.ErrDecrypt) {
 		return nil, ErrWrongPassword
 	}
@@ -251,9 +338,15 @@ func parseExport(f *vaultcrypto.SealedFile, password string) (*Import, error) {
 	if in.Version != exportVersion {
 		return nil, fileError(FileDamaged, "the export has version %d, and this program reads version %d", in.Version, exportVersion)
 	}
-	im := &Import{Source: SourceBitwizard}
+	im := &Import{Source: SourceBitwizard, key: key, parts: map[string][]byte{}}
+	parts := f.Parts
 	for _, x := range in.Items {
 		im.Items = append(im.Items, x.ItemData)
+		for _, a := range x.Attachments {
+			if len(parts) > 0 {
+				im.parts[a.ID], parts = parts[0], parts[1:]
+			}
+		}
 	}
 	return im, nil
 }

@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +20,9 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
 
-// slowRequest is how long requests may take that move a whole vault or talk to Google.
-const slowRequest = 6 * time.Minute
+// slowRequest is how long requests may take that move a whole vault or talk to Google. The
+// largest are backups with many attachments, and not every line is fast.
+const slowRequest = 30 * time.Minute
 
 func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request, a authed) {
 	status, err := s.backup.Status(r.Context())
@@ -37,8 +42,10 @@ func (s *Server) handleBackupNow(w http.ResponseWriter, r *http.Request, a authe
 	s.handleBackupStatus(w, r, a)
 }
 
+// handleLatestBackup hands out the newest backup: as the file that it is or, for clients
+// from before there were attachments, inside of JSON.
 func (s *Server) handleLatestBackup(w http.ResponseWriter, r *http.Request, a authed) {
-	file, err := s.backup.Latest()
+	name, file, err := s.backup.Latest()
 	if errors.Is(err, backup.ErrNone) {
 		fail(w, http.StatusNotFound, api.CodeNotFound, "there is no backup yet")
 		return
@@ -47,8 +54,24 @@ func (s *Server) handleLatestBackup(w http.ResponseWriter, r *http.Request, a au
 		s.internal(w, r, err)
 		return
 	}
+	defer file.Close()
+	s.unhurried(w)
 	s.audit(r, a.user.ID, "backup_downloaded", "")
-	writeJSON(w, http.StatusOK, file)
+	if !strings.HasSuffix(r.URL.Path, "/file") {
+		content, err := io.ReadAll(file)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, api.BackupFile{Name: name, Content: string(content)})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	if info, err := file.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	io.Copy(w, file)
 }
 
 func (s *Server) handleSetBackupKey(w http.ResponseWriter, r *http.Request, a authed) {
@@ -126,26 +149,49 @@ func (s *Server) handleRecover(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, api.CodeInitialized, "this server already has an account")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, api.MaxBulkSize+2*api.MaxAttachmentTotal)
+	// Whatever is wrong, a browser only hears of it once it has sent everything.
+	defer io.Copy(io.Discard, r.Body)
 	var req api.RecoverRequest
-	if !decodeBulk(w, r, &req) || !s.checkSetupToken(w, r, req.SetupToken) {
+	files, ok := s.decodeFirst(w, r, &req)
+	if !ok || !s.checkSetupToken(w, r, req.SetupToken) {
 		return
 	}
 	if err := checkSnapshot(&req.Snapshot); err != nil {
 		fail(w, http.StatusBadRequest, api.CodeBadRequest, "unusable backup: "+err.Error())
 		return
 	}
-	err := s.backup.Recover(r.Context(), &req.Snapshot)
-	if errors.Is(err, store.ErrInitialized) {
+	err := s.backup.Recover(r.Context(), &req.Snapshot, func(a store.Attachment) ([]byte, error) { return nextAttachment(files, a) })
+	switch {
+	case errors.Is(err, store.ErrInitialized):
 		fail(w, http.StatusConflict, api.CodeInitialized, "this server already has an account")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, errAttachments):
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "unusable backup: "+err.Error())
+		return
+	case err != nil:
 		s.internal(w, r, err)
 		return
 	}
 	s.finishSetup(r.Context())
 	s.audit(r, req.Snapshot.Account.UserID, "recovered_from_backup", "")
 	w.WriteHeader(http.StatusCreated)
+}
+
+var errAttachments = errors.New("its attachments are incomplete or damaged")
+
+// nextAttachment reads the content of an attachment from the lines of a backup file. The
+// client has opened every one of them, so this only makes sure that all have arrived.
+func nextAttachment(lines *bufio.Reader, a store.Attachment) ([]byte, error) {
+	line, err := readLine(lines, 2*api.MaxAttachmentSize)
+	if err != nil {
+		return nil, errAttachments
+	}
+	blob, err := vaultcrypto.DecodePart(bytes.TrimSpace(line))
+	if err != nil || int64(len(blob)) != a.Size {
+		return nil, errAttachments
+	}
+	return blob, nil
 }
 
 // checkSnapshot holds a snapshot to the rules that its parts had to meet when they were
@@ -174,6 +220,15 @@ func checkSnapshot(snap *api.Snapshot) error {
 			return errors.New("it holds a malformed item")
 		}
 		seen[it.ID] = true
+	}
+	var total int64
+	files := make(map[string]bool, len(snap.Attachments))
+	for _, f := range snap.Attachments {
+		total += f.Size
+		if !vaultcrypto.ValidID(f.ID) || files[f.ID] || !seen[f.ItemID] || f.Size < vaultcrypto.Overhead || f.Size > api.MaxAttachmentSize || total > api.MaxAttachmentTotal {
+			return errors.New("it holds a malformed attachment")
+		}
+		files[f.ID] = true
 	}
 	if d := snap.Drive; d != nil && (d.ClientID == "" || d.RefreshToken == "") {
 		return errors.New("its connection to Google Drive is malformed")

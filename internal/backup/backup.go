@@ -9,14 +9,17 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -31,11 +34,12 @@ const (
 	afterChange = time.Hour      // with changes
 	retryAfter  = time.Hour      // after a failure
 
-	keepLocal      = 7                   // files on the server
-	keepRemote     = 30 * 24 * time.Hour // age of files in Google Drive
-	keepRemoteLast = 7                   // of which the newest stay, whatever their age
+	keepLocal       = 7                   // files on the server
+	keepRemote      = 30 * 24 * time.Hour // age of files in Google Drive
+	keepRemoteBytes = 500_000_000         // and their size altogether; attachments are in every file
+	keepRemoteLast  = 7                   // of which the newest stay, whatever their age and size
 
-	runTimeout = 5 * time.Minute
+	runTimeout = 15 * time.Minute
 
 	metaRecord = "backup_record"
 	metaDrive  = "drive"
@@ -67,6 +71,8 @@ type Runner struct {
 	base  context.Context // ends when the server shuts down
 	drive *drive
 	kick  chan struct{}
+	// attachment is Store.AttachmentBlob, except in tests.
+	attachment func(ctx context.Context, userID, id string) ([]byte, error)
 
 	running sync.Mutex // held while a backup is being made
 
@@ -84,7 +90,7 @@ func New(ctx context.Context, cfg Config) *Runner {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Runner{Config: cfg, base: ctx, drive: newDrive(cfg.GoogleURL), kick: make(chan struct{}, 1)}
+	return &Runner{Config: cfg, base: ctx, drive: newDrive(cfg.GoogleURL), kick: make(chan struct{}, 1), attachment: cfg.Store.AttachmentBlob}
 }
 
 // record is what the runner remembers between runs.
@@ -229,32 +235,24 @@ func asProblem(err error) *Problem {
 }
 
 func (r *Runner) run(ctx context.Context, rec *record) error {
-	snap, err := r.Store.Snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if snap.User.BackupKey == nil {
-		return problem(api.CodeBackupNoKey, "no client has supplied the key for backups yet")
-	}
 	conn, err := r.connection(ctx)
 	if err != nil {
 		return err
 	}
 	now := r.Now()
-	file, err := r.seal(ctx, snap, conn, now)
+	snap, file, err := r.write(ctx, conn, now)
+	for tries := 1; errors.Is(err, errGone) && tries < 5; tries++ {
+		snap, file, err = r.write(ctx, conn, now)
+	}
 	if err != nil {
 		return err
 	}
-	name := now.UTC().Format(nameLayout)
-	if err := r.writeFile(name, file); err != nil {
-		return err
-	}
-	rec.LastAt, rec.Size = now.UnixMilli(), int64(len(file))
+	rec.LastAt, rec.Size = now.UnixMilli(), file.size
 	if err := r.pruneLocal(); err != nil {
 		r.Logger.Warn("backup: remove old files", "err", err)
 	}
 	if conn != nil {
-		if err := r.store(ctx, conn, name, file, now); err != nil {
+		if err := r.store(ctx, conn, file, now); err != nil {
 			return err
 		}
 		rec.DriveAt = now.UnixMilli()
@@ -263,7 +261,48 @@ func (r *Runner) run(ctx context.Context, rec *record) error {
 	return nil
 }
 
-// seal turns a snapshot into an encrypted file.
+// errGone means that an attachment was deleted while the backup was being written.
+var errGone = errors.New("backup: the vault has changed in the meantime")
+
+// write makes a backup file of the vault as it is now.
+func (r *Runner) write(ctx context.Context, conn *api.DriveConnection, now time.Time) (*store.Snapshot, *localFile, error) {
+	snap, err := r.Store.Snapshot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if snap.User.BackupKey == nil {
+		return nil, nil, problem(api.CodeBackupNoKey, "no client has supplied the key for backups yet")
+	}
+	head, err := r.seal(ctx, snap, conn, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := r.writeFile(now.UTC().Format(nameLayout), func(w io.Writer) error {
+		if _, err := w.Write(head); err != nil {
+			return err
+		}
+		// One at a time, because all of them together can be large for a small server.
+		var line []byte
+		for _, a := range snap.Attachments {
+			blob, err := r.attachment(ctx, snap.User.ID, a.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				return errGone
+			}
+			if err != nil {
+				return err
+			}
+			line = vaultcrypto.AppendPart(line[:0], blob)
+			if _, err := w.Write(line); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return snap, file, err
+}
+
+// seal turns a snapshot into the encrypted part of a file, which is all of it unless there
+// are attachments.
 func (r *Runner) seal(ctx context.Context, snap *store.Snapshot, conn *api.DriveConnection, now time.Time) ([]byte, error) {
 	key, err := r.Ring.Open(keyring.BackupKey(snap.User.ID), snap.User.BackupKey)
 	if err != nil {
@@ -279,30 +318,40 @@ func (r *Runner) seal(ctx context.Context, snap *store.Snapshot, conn *api.Drive
 	}
 	return vaultcrypto.SealFile(key, vaultcrypto.FileHeader{
 		Format: vaultcrypto.FileBackup, CreatedAt: now.UnixMilli(), KDF: snap.User.KDF,
-	}, doc)
+	}, doc, len(snap.Attachments) > 0)
 }
 
-func (r *Runner) writeFile(name string, data []byte) error {
+// localFile is a backup that has just been written to this server.
+type localFile struct {
+	path string
+	size int64
+	hash []byte // SHA-256
+}
+
+// writeFile puts what write writes into the directory for backups, completely or not at all.
+func (r *Runner) writeFile(name string, write func(io.Writer) error) (*localFile, error) {
 	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	tmp, err := os.CreateTemp(r.Dir, ".new-*") // readable by this user only
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
+	sum := sha256.New()
+	if err := errors.Join(write(io.MultiWriter(tmp, sum)), tmp.Sync()); err != nil {
 		tmp.Close()
-		return err
+		return nil, err
 	}
-	if err := tmp.Sync(); err != nil {
+	out := &localFile{path: filepath.Join(r.Dir, name), hash: sum.Sum(nil)}
+	if out.size, err = tmp.Seek(0, io.SeekCurrent); err != nil {
 		tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(r.Dir, name))
+	return out, os.Rename(tmp.Name(), out.path)
 }
 
 // localFiles lists the backups on this server, newest first.
@@ -337,17 +386,17 @@ func (r *Runner) pruneLocal() error {
 	return errors.Join(failures...)
 }
 
-// Latest returns the newest backup on this server.
-func (r *Runner) Latest() (*api.BackupFile, error) {
+// Latest opens the newest backup on this server, and returns its name as well.
+func (r *Runner) Latest() (string, *os.File, error) {
 	names, err := r.localFiles()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if len(names) == 0 {
-		return nil, ErrNone
+		return "", nil, ErrNone
 	}
-	data, err := os.ReadFile(filepath.Join(r.Dir, names[0]))
-	return &api.BackupFile{Name: names[0], Content: string(data)}, err
+	file, err := os.Open(filepath.Join(r.Dir, names[0]))
+	return names[0], file, err
 }
 
 // Status describes the backups.
@@ -385,7 +434,7 @@ func (r *Runner) Status(ctx context.Context) (*api.BackupStatus, error) {
 // ---- Google Drive ----
 
 // store puts a backup into Google Drive and clears out old ones.
-func (r *Runner) store(ctx context.Context, conn *api.DriveConnection, name string, data []byte, now time.Time) error {
+func (r *Runner) store(ctx context.Context, conn *api.DriveConnection, file *localFile, now time.Time) error {
 	token, err := r.drive.accessToken(ctx, conn)
 	if err != nil {
 		return err
@@ -407,7 +456,7 @@ func (r *Runner) store(ctx context.Context, conn *api.DriveConnection, name stri
 	if err != nil {
 		return err
 	}
-	if err := r.drive.upload(ctx, token, folder, files, name, data); err != nil {
+	if err := r.drive.upload(ctx, token, folder, files, file); err != nil {
 		return err
 	}
 	for _, f := range outdated(files, now) {
@@ -418,8 +467,9 @@ func (r *Runner) store(ctx context.Context, conn *api.DriveConnection, name stri
 	return nil
 }
 
-// outdated picks the backups that are older than the retention period, but never one of
-// the newest few. If backups stop for a while, the last good ones stay.
+// outdated picks the backups that are older than the retention period, or that take up too
+// much room together with the newer ones, but never one of the newest few. If backups stop
+// for a while, the last good ones stay.
 func outdated(files []driveFile, now time.Time) []driveFile {
 	files = slices.DeleteFunc(slices.Clone(files), func(f driveFile) bool { return !namePattern.MatchString(f.Name) })
 	slices.SortFunc(files, func(a, b driveFile) int {
@@ -428,11 +478,16 @@ func outdated(files []driveFile, now time.Time) []driveFile {
 		}
 		return 1
 	})
-	if len(files) <= keepRemoteLast {
-		return nil
-	}
 	limit := now.UTC().Add(-keepRemote).Format(nameLayout)
-	return slices.DeleteFunc(files[keepRemoteLast:], func(f driveFile) bool { return f.Name >= limit })
+	var out []driveFile
+	var total int64
+	for i, f := range files {
+		size, _ := strconv.ParseInt(f.Size, 10, 64)
+		if total += size; i >= keepRemoteLast && (f.Name < limit || total > keepRemoteBytes) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // connection returns the stored connection to Google Drive, or nil.

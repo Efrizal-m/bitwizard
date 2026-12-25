@@ -73,11 +73,11 @@ func TestTheServerKnowsWhetherItHoldsACopy(t *testing.T) {
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
 		t.Fatalf("backup: %+v, %v", s, err)
 	}
-	file, err := v.API.LatestBackup(ctx)
+	_, file, err := v.API.LatestBackup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := OpenBackup([]byte(file.Content), testPassword)
+	b, err := OpenBackup(file, testPassword)
 	if err != nil {
 		t.Fatal(err)
 	}

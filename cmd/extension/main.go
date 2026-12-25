@@ -144,7 +144,7 @@ func (c *core) login(id, pageURL string) (*login, error) {
 	return out, nil
 }
 
-func (c *core) call(ctx context.Context, method string, a args) (any, error) {
+func (c *core) call(ctx context.Context, method string, a args, _ []byte) (any, error) {
 	switch method {
 	case "restore":
 		err := c.restore(a.State, a.Session)

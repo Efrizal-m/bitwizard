@@ -8,13 +8,18 @@ sudah dihubungkan. Yang dibutuhkan untuk memulihkannya hanya file itu dan master
 |---|---|---|
 | Lokasi | `/var/lib/bitwizard/backups` | Folder **BitWizard Backup** |
 | Nama file | `bitwizard-2026-12-25.bitwizard` | Sama |
-| Disimpan | 7 file terakhir | 30 hari, dan 7 file terbaru tidak pernah dihapus |
+| Disimpan | 7 file terakhir | 30 hari selama semuanya tidak lebih dari 500 MB, dan 7 file terbaru tidak pernah dihapus |
 
 Tanggal di nama file memakai UTC, jadi sebelum pukul 07.00 WIB masih tanggal kemarin.
 
-Isinya semua item termasuk sampah, akun, setelan verifikasi dua langkah, log keamanan, koneksi ke Google
-Drive, dan tujuan notifikasi. Perangkat yang sedang masuk tidak ikut, jadi setelah pemulihan semuanya harus
-masuk lagi.
+Isinya semua item termasuk sampah, semua lampiran, akun, setelan verifikasi dua langkah, log keamanan, koneksi
+ke Google Drive, dan tujuan notifikasi. Perangkat yang sedang masuk tidak ikut, jadi setelah pemulihan semuanya
+harus masuk lagi.
+
+Setiap file lengkap, jadi satu file saja cukup untuk memulihkan. Akibatnya lampiran ada di setiap file, dan di
+sana ukurannya sepertiga lebih besar: 6 MB lampiran menjadi sekitar 8 MB. Kalau ruang lampiran terpakai penuh
+(50 MB), satu backup sekitar 70 MB, tujuh backup di server sekitar 0,5 GB, dan di Google Drive hanya tujuh yang
+terakhir yang disimpan.
 
 Backup mulai dibuat setelah vault dibuka satu kali dengan versi yang mendukungnya, karena server
 menunggu kunci backup dari perangkatmu.
@@ -87,8 +92,8 @@ setiap backup.
 ## Memeriksa backup
 
 Backup yang tidak pernah dicoba belum bisa diandalkan. Sebulan sekali, unduh file terbaru dari Google
-Drive, lalu buka lewat Akun, Backup, **Periksa file backup**. BitWizard mendekripsi setiap item dan
-melaporkan jumlahnya tanpa mengubah apa pun. Lewat CLI:
+Drive, lalu buka lewat Akun, Backup, **Periksa file backup**. BitWizard mendekripsi setiap item dan lampiran,
+dan melaporkan jumlahnya tanpa mengubah apa pun. Lewat CLI:
 
 ```sh
 bwz recover bitwizard-2026-12-25.bitwizard --check
@@ -154,7 +159,8 @@ BitWizard, salinannya tidak hilang walaupun servernya diganti:
 
 1. Siapkan server baru di **alamat yang sama**, karena browser hanya memberikan salinan itu ke alamat asalnya.
 2. Buka alamat itu di perangkat yang menyimpan salinan. Halaman pertamanya menawarkan **Buka salinan**.
-3. Buka dengan master password lama, lalu simpan isinya ke file lewat Akun, Ekspor.
+3. Buka dengan master password lama, lalu simpan isinya ke file lewat Akun, Ekspor. Lampiran tidak ikut, karena
+   isinya hanya ada di server.
 4. Tekan **Tutup**, buat akun baru, lalu masukkan file itu lewat Akun, Impor.
 
 Kalau server dipulihkan dari backup yang lebih lama daripada salinannya, BitWizard memberi tahu ada berapa item
@@ -166,6 +172,7 @@ Ini jalan terakhir. Browser boleh menghapus salinannya sewaktu-waktu, jadi tetap
 
 | Pesan atau gejala | Penyebab dan jalan keluar |
 |---|---|
+| Lampiran rusak atau hilang | File backup-nya terpotong, biasanya karena unduhannya berhenti di tengah. Unduh lagi. Kalau tetap sama, item dan lampiran yang utuh tetap bisa dipulihkan, atau pakai file dari hari sebelumnya. |
 | Tombol **Publish app** tidak bisa ditekan | Halaman Branding belum lengkap. Tiga kolom di langkah 3 wajib terisi dan disimpan. |
 | Google tidak mengenali client ini | Client ID atau secret salah salin, atau jenis client-nya bukan **TVs and Limited Input devices**. Client yang baru dibuat kadang butuh lima menit sampai aktif. |
 | Google Drive API belum diaktifkan | Langkah 2 belum dilakukan di proyek yang sama. |

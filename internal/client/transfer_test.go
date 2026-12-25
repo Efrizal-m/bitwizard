@@ -42,7 +42,7 @@ func TestImportFromBitwarden(t *testing.T) {
 		!reflect.DeepEqual(im.Passkeys, []string{"GitHub"}) || len(im.TooLarge) != 0 {
 		t.Errorf("import = %+v", im)
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != 8 {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != 8 {
 		t.Fatalf("imported %d, %v", n, err)
 	}
 
@@ -180,7 +180,7 @@ func TestLargeImports(t *testing.T) {
 	if !reflect.DeepEqual(im.TooLarge, []string{"Terlalu besar"}) || len(im.Items) != api.MaxBatchItems+201 {
 		t.Fatalf("too large: %v, %d items", im.TooLarge, len(im.Items))
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != len(im.Items) {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != len(im.Items) {
 		t.Fatalf("imported %d, %v", n, err)
 	}
 	other := e.login("phone")
@@ -194,17 +194,17 @@ func TestEncryptedExportRoundTrip(t *testing.T) {
 	_, v := signedIn(t)
 	raw, _ := os.ReadFile("testdata/bitwarden.json")
 	im := readImport(t, v, string(raw), "")
-	if _, err := v.Import(ctx, im); err != nil {
+	if _, err := v.Import(ctx, im, sender(v)); err != nil {
 		t.Fatal(err)
 	}
 	gone, _ := v.Add(ctx, ItemData{Name: "Di sampah"})
 	v.Trash(ctx, gone.ID)
 
-	if _, err := v.Export("pendek"); err == nil {
+	if _, err := v.Export("pendek", nil); err == nil {
 		t.Error("a weak export password was accepted")
 	}
 	const password = "sepeda ungu melompati awan"
-	out, err := v.Export(password)
+	out, err := v.Export(password, nil)
 	if err != nil || out.Items != 8 || out.Broken != 0 {
 		t.Fatalf("export: %+v, %v", out, err)
 	}
@@ -224,7 +224,7 @@ func TestEncryptedExportRoundTrip(t *testing.T) {
 	if back.Source != SourceBitwizard || len(back.Items) != 8 {
 		t.Fatalf("read back: %+v", back)
 	}
-	if _, err := other.Import(ctx, back); err != nil {
+	if _, err := other.Import(ctx, back, sender(other)); err != nil {
 		t.Fatal(err)
 	}
 	if a, b := contents(t, v), contents(t, other); !reflect.DeepEqual(a, b) {
@@ -319,7 +319,7 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 	// And our own import gets all of it back, including the second tag.
 	_, other := signedIn(t)
 	back := readImport(t, other, string(out.Data), "")
-	if _, err := other.Import(ctx, back); err != nil {
+	if _, err := other.Import(ctx, back, sender(other)); err != nil {
 		t.Fatal(err)
 	}
 	if a, b := contents(t, v), contents(t, other); !reflect.DeepEqual(a, b) {

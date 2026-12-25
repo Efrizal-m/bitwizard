@@ -20,11 +20,15 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("store: not found")
-	ErrExists      = errors.New("store: already exists")
-	ErrConflict    = errors.New("store: revision conflict")
-	ErrTrashed     = errors.New("store: item is in the trash")
-	ErrInitialized = errors.New("store: an account already exists")
+	ErrNotFound = errors.New("store: not found")
+	ErrExists   = errors.New("store: already exists")
+	ErrConflict = errors.New("store: revision conflict")
+	ErrTrashed  = errors.New("store: item is in the trash")
+	ErrFull     = errors.New("store: no room for another attachment")
+	// ErrNoAttachment is returned when an item is to have an attachment that is not there, or
+	// that belongs to another item.
+	ErrNoAttachment = errors.New("store: no such attachment")
+	ErrInitialized  = errors.New("store: an account already exists")
 )
 
 // migrations are applied in order; PRAGMA user_version records how many have run.
@@ -92,6 +96,17 @@ var migrations = [][]string{{
 		used_at   INTEGER,
 		PRIMARY KEY (user_id, code_hash)
 	) STRICT`,
+}, {
+	// item_id is NULL until an item takes the attachment.
+	`CREATE TABLE attachments (
+		user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		id         TEXT NOT NULL,
+		item_id    TEXT,
+		created_at INTEGER NOT NULL,
+		blob       BLOB NOT NULL,
+		PRIMARY KEY (user_id, id)
+	) STRICT`,
+	`CREATE INDEX attachments_by_item ON attachments (user_id, item_id)`,
 }}
 
 // Store is safe for concurrent use. It serialises all access through one connection,
@@ -539,13 +554,14 @@ func nextRev(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
 
 // NewItem is an item about to be created, under an ID chosen by the client.
 type NewItem struct {
-	ID   string
-	Blob []byte
+	ID          string
+	Blob        []byte
+	Attachments []string
 }
 
 // CreateItem stores a new item.
-func (s *Store) CreateItem(ctx context.Context, userID, id string, blob []byte, now int64) (*Item, error) {
-	items, err := s.CreateItems(ctx, userID, []NewItem{{ID: id, Blob: blob}}, now)
+func (s *Store) CreateItem(ctx context.Context, userID string, item NewItem, now int64) (*Item, error) {
+	items, err := s.CreateItems(ctx, userID, []NewItem{item}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -578,6 +594,11 @@ func (s *Store) CreateItems(ctx context.Context, userID string, items []NewItem,
 		if err := insertItem(ctx, tx, userID, it); err != nil {
 			return nil, err
 		}
+		if len(x.Attachments) > 0 {
+			if err := takeAttachments(ctx, tx, userID, x.ID, x.Attachments); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, it)
 	}
 	return out, tx.Commit()
@@ -592,7 +613,7 @@ func insertItem(ctx context.Context, tx *sql.Tx, userID string, it Item) error {
 // mutate applies change to an item if the caller's baseRev is still current.
 // On a mismatch it returns the current item together with ErrConflict. change
 // reports whether it modified anything; an unmodified item keeps its revision.
-func (s *Store) mutate(ctx context.Context, userID, id string, baseRev, now int64, change func(*Item) (bool, error)) (*Item, error) {
+func (s *Store) mutate(ctx context.Context, userID, id string, baseRev, now int64, change func(*sql.Tx, *Item) (bool, error)) (*Item, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -608,7 +629,7 @@ func (s *Store) mutate(ctx context.Context, userID, id string, baseRev, now int6
 	if it.Rev != baseRev {
 		return it, ErrConflict
 	}
-	changed, err := change(it)
+	changed, err := change(tx, it)
 	if err != nil {
 		return nil, err
 	}
@@ -627,20 +648,24 @@ func (s *Store) mutate(ctx context.Context, userID, id string, baseRev, now int6
 	return it, tx.Commit()
 }
 
-// UpdateItem replaces an item's ciphertext.
-func (s *Store) UpdateItem(ctx context.Context, userID, id string, blob []byte, baseRev, now int64) (*Item, error) {
-	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+// UpdateItem replaces an item's ciphertext. attachments are the IDs of those that it has
+// from now on, or nil if they stay the same.
+func (s *Store) UpdateItem(ctx context.Context, userID, id string, blob []byte, attachments []string, baseRev, now int64) (*Item, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(tx *sql.Tx, it *Item) (bool, error) {
 		if it.DeletedAt != nil {
 			return false, ErrTrashed
 		}
 		it.Blob = blob
-		return true, nil
+		if attachments == nil {
+			return true, nil
+		}
+		return true, takeAttachments(ctx, tx, userID, id, attachments)
 	})
 }
 
 // TrashItem moves an item to the trash.
 func (s *Store) TrashItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
-	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(_ *sql.Tx, it *Item) (bool, error) {
 		if it.DeletedAt != nil {
 			return false, nil
 		}
@@ -651,7 +676,7 @@ func (s *Store) TrashItem(ctx context.Context, userID, id string, baseRev, now i
 
 // RestoreItem takes an item out of the trash.
 func (s *Store) RestoreItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
-	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(_ *sql.Tx, it *Item) (bool, error) {
 		if it.DeletedAt == nil {
 			return false, nil
 		}
@@ -660,16 +685,16 @@ func (s *Store) RestoreItem(ctx context.Context, userID, id string, baseRev, now
 	})
 }
 
-// PurgeItem erases an item's ciphertext and leaves a tombstone so other devices learn
-// about the deletion on their next sync.
+// PurgeItem erases an item's ciphertext and its attachments, and leaves a tombstone so
+// other devices learn about the deletion on their next sync.
 func (s *Store) PurgeItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
-	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(tx *sql.Tx, it *Item) (bool, error) {
 		it.Blob = nil
 		it.PurgedAt = &now
 		if it.DeletedAt == nil {
 			it.DeletedAt = &now
 		}
-		return true, nil
+		return true, takeAttachments(ctx, tx, userID, id, nil)
 	})
 }
 
@@ -740,8 +765,98 @@ func (s *Store) PurgeTrashedBefore(ctx context.Context, cutoff, now int64) (int,
 			rev, now, now, k.user, k.id); err != nil {
 			return 0, err
 		}
+		if err := takeAttachments(ctx, tx, k.user, k.id, nil); err != nil {
+			return 0, err
+		}
 	}
 	return len(due), tx.Commit()
+}
+
+// ---- attachments ----
+
+// Attachment is a file that belongs to an item, encrypted by a client. The names of the
+// files are in the item.
+type Attachment struct {
+	ID        string
+	ItemID    string
+	Size      int64
+	CreatedAt int64
+}
+
+// AddAttachment stores an attachment that no item has taken yet. All of them together stay
+// within limit. If there is no room, those that are still waiting for an item make some, the
+// oldest first: they are most likely left over from an attempt that failed. If that is not
+// enough, AddAttachment returns ErrFull.
+func (s *Store) AddAttachment(ctx context.Context, userID, id string, blob []byte, now, limit int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var used int64
+	var taken bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(length(blob)), 0), COALESCE(MAX(id = ?), 0) FROM attachments WHERE user_id = ?`, id, userID).Scan(&used, &taken)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return ErrExists
+	}
+	for used+int64(len(blob)) > limit {
+		var freed int64
+		err := tx.QueryRowContext(ctx, `DELETE FROM attachments WHERE rowid = (SELECT rowid FROM attachments
+			WHERE user_id = ? AND item_id IS NULL ORDER BY created_at, rowid LIMIT 1) RETURNING length(blob)`, userID).Scan(&freed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrFull
+		}
+		if err != nil {
+			return err
+		}
+		used -= freed
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO attachments (user_id, id, created_at, blob) VALUES (?, ?, ?, ?)`, userID, id, now, blob); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AttachmentBlob returns the ciphertext of an attachment.
+func (s *Store) AttachmentBlob(ctx context.Context, userID, id string) ([]byte, error) {
+	var blob []byte
+	err := s.db.QueryRowContext(ctx, `SELECT blob FROM attachments WHERE user_id = ? AND id = ?`, userID, id).Scan(&blob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return blob, err
+}
+
+// DeleteLooseAttachments deletes the attachments that have been waiting for an item since
+// before a moment, and returns how many there were.
+func (s *Store) DeleteLooseAttachments(ctx context.Context, before int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM attachments WHERE item_id IS NULL AND created_at < ?`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// takeAttachments gives an item these attachments, and deletes all others that it had.
+func takeAttachments(ctx context.Context, tx *sql.Tx, userID, itemID string, ids []string) error {
+	args := []any{userID, itemID}
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx, `UPDATE attachments SET item_id = ? WHERE user_id = ? AND id = ? AND (item_id IS NULL OR item_id = ?)`,
+			itemID, userID, id, itemID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNoAttachment
+		}
+		args = append(args, id)
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE user_id = ? AND item_id = ? AND id NOT IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...)
+	return err
 }
 
 // ---- audit ----

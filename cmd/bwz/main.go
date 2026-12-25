@@ -52,6 +52,9 @@ Vault
   history    show an item's former         REF [--show] [--json]
              passwords, use one again,     REF --use N
              or forget them                REF --forget
+  files      show an item's files,         REF [--json]
+             add some,                     REF --add FILE...
+             save one here, or delete it   REF --save N [--out FILE] | --delete N
   rm         move an item to the trash     REF [--purge]
   restore    take an item out of the trash REF
   health     find weak, reused or leaked   [--leaks] [--json]
@@ -99,7 +102,7 @@ func run(args []string) error {
 		"sessions": cmdSessions, "audit": cmdAudit, "notify": cmdNotify, "status": cmdStatus, "list": cmdList,
 		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "health": cmdHealth, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
-		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
+		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover, "files": cmdFiles,
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -664,6 +667,9 @@ func cmdGet(ctx context.Context, args []string) error {
 	fmt.Fprintf(w, "Changed:\t%s\n", when(e.UpdatedAt))
 	if n := len(e.History); n > 0 {
 		fmt.Fprintf(w, "Former passwords:\t%d (see bwz history)\n", n)
+	}
+	if n := len(e.Attachments); n > 0 {
+		fmt.Fprintf(w, "Files:\t%d (see bwz files)\n", n)
 	}
 	if e.DeletedAt != nil {
 		fmt.Fprintf(w, "In trash since:\t%s\n", when(*e.DeletedAt))

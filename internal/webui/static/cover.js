@@ -94,11 +94,12 @@ export function recoverScreen(app) {
       errors: { ...wrongToken, wrong_password: 'Master password tidak cocok dengan backup ini, atau filenya rusak.', file_unknown: 'Ini bukan file backup BitWizard.' },
       extra: h('button', { type: 'button', class: 'plain', onclick: () => setupScreen(app) }, 'Batal'),
       async action() {
-        const backup = await app.vault.call('recover', {
-          file: await file.input.files[0].text(), password: password.input.value, token: token.input.value, take_over: takeOver.checked,
-        });
+        const backup = await app.vault.call('recover',
+          { password: password.input.value, token: token.input.value, take_over: takeOver.checked }, file.input.files[0]);
         app.email = backup.email;
-        loginScreen(app, `Backup ${formatTime(backup.created_at)} sudah dipulihkan: ${backup.items} item. Masuk untuk membukanya.`);
+        const files = backup.files ? ` dan ${backup.files} lampiran` : '';
+        const lost = backup.files_broken ? ` ${backup.files_broken} lampiran rusak atau hilang dari file itu.` : '';
+        loginScreen(app, `Backup ${formatTime(backup.created_at)} sudah dipulihkan: ${backup.items} item${files}.${lost} Masuk untuk membukanya.`);
       },
     }),
   ]);

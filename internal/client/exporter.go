@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -17,10 +18,14 @@ type Export struct {
 	Data []byte
 	// Items is how many are in it, Broken how many could not be decrypted and are not.
 	Items, Broken int
+	// Files and FilesMissing say the same about the attachments.
+	Files, FilesMissing int
 }
 
-// Export writes the vault to a file that password opens.
-func (v *Vault) Export(password string) (*Export, error) {
+// Export writes the vault to a file that password opens. fetch asks the server for the
+// content of an attachment, like API.Attachment. A server that is down does not keep the
+// rest from being saved.
+func (v *Vault) Export(password string, fetch func(id string) ([]byte, error)) (*Export, error) {
 	if err := CheckMasterPassword(password, v.State.Email); err != nil {
 		return nil, err
 	}
@@ -28,8 +33,37 @@ func (v *Vault) Export(password string) (*Export, error) {
 	if err != nil {
 		return nil, err
 	}
+	header := vaultcrypto.FileHeader{Format: vaultcrypto.FileExport, CreatedAt: time.Now().UnixMilli(), KDF: newKDF()}
+	key, err := header.DeriveKey([]byte(password))
+	if err != nil {
+		return nil, err
+	}
+	defer vaultcrypto.Zero(key)
+
 	doc := exportDoc{Version: exportVersion, Email: v.State.Email, Items: []exportItem{}}
+	size := 0
 	for _, e := range entries {
+		for _, a := range e.Attachments {
+			size += vaultcrypto.PartSize(int(min(a.Size, MaxFileSize)))
+		}
+	}
+	parts := make([]byte, 0, size) // all at once, because this can be most of the memory there is
+	unreachable := false
+	for _, e := range entries {
+		var files []Attachment
+		for _, a := range e.Attachments {
+			part, err := v.exportPart(key, a, fetch, &unreachable)
+			if err != nil {
+				return nil, err
+			}
+			if part == nil {
+				out.FilesMissing++
+				continue
+			}
+			files, parts = append(files, a), vaultcrypto.AppendPart(parts, part)
+		}
+		e.Attachments = files
+		out.Files += len(files)
 		doc.Items = append(doc.Items, exportItem{ItemData: e.ItemData, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt})
 	}
 	raw, err := json.Marshal(doc)
@@ -37,18 +71,40 @@ func (v *Vault) Export(password string) (*Export, error) {
 		return nil, err
 	}
 	defer vaultcrypto.Zero(raw)
-	header := vaultcrypto.FileHeader{Format: vaultcrypto.FileExport, CreatedAt: time.Now().UnixMilli(), KDF: newKDF()}
-	key, err := header.DeriveKey([]byte(password))
+	if out.Data, err = vaultcrypto.SealFile(key, header, raw, out.Files > 0); err != nil {
+		return nil, err
+	}
+	out.Data = append(out.Data, parts...)
+	return out, nil
+}
+
+// exportPart encrypts an attachment for an export. It returns nil if the content cannot be
+// had, and then does not try to reach a server again that did not answer.
+func (v *Vault) exportPart(key []byte, a Attachment, fetch func(string) ([]byte, error), unreachable *bool) ([]byte, error) {
+	if *unreachable {
+		return nil, nil
+	}
+	sealed, err := fetch(a.ID)
+	if IsUnreachable(err) || IsCode(err, api.CodeAttachmentMissing) {
+		*unreachable = IsUnreachable(err)
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer vaultcrypto.Zero(key)
-	out.Data, err = vaultcrypto.SealFile(key, header, raw)
-	return out, err
+	content, err := v.OpenAttachment(a, sealed)
+	if errors.Is(err, ErrLocked) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, nil // damaged
+	}
+	defer vaultcrypto.Zero(content)
+	return sealContent(key, content, vaultcrypto.FilePartAAD(a.ID))
 }
 
 // ExportPlain writes the vault to a readable file in the format of Bitwarden's JSON
-// export, which most password managers can import.
+// export, which most password managers can import. It has no place for attachments.
 func (v *Vault) ExportPlain() (*Export, error) {
 	entries, out, err := v.toExport()
 	if err != nil {
@@ -61,6 +117,7 @@ func (v *Vault) ExportPlain() (*Export, error) {
 	}{Folders: []bitwardenGroup{}, Items: []bitwardenItem{}}
 	folders := map[string]string{}
 	for _, e := range entries {
+		out.FilesMissing += len(e.Attachments)
 		x := bitwardenItem{
 			ID: uuid(e.ID), Type: bitwardenLoginType, Name: e.Name, Favorite: e.Favorite, Tags: e.Tags,
 			CreationDate: isoTime(e.CreatedAt), RevisionDate: isoTime(e.UpdatedAt),

@@ -126,9 +126,11 @@ function checkFile(app) {
       errors: { wrong_password: 'Master password tidak cocok dengan backup ini, atau filenya rusak.', file_unknown: 'Ini bukan file backup BitWizard.' },
       async action() {
         result.textContent = '';
-        const b = await app.vault.call('checkBackup', { file: await file.input.files[0].text(), password: password.input.value });
-        result.textContent = `Backup ${b.email} dari ${formatTime(b.created_at)}: ${b.items} item, dan ${b.trashed} di sampah. `
-          + (b.broken ? `${b.broken} di antaranya rusak dan tidak bisa dibuka.` : 'Semuanya bisa dibuka.');
+        const b = await app.vault.call('checkBackup', { password: password.input.value }, file.input.files[0]);
+        const attached = b.files + b.files_broken;
+        const bad = [[b.broken, 'item rusak'], [b.files_broken, 'lampiran rusak atau hilang']].filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+        result.textContent = `Backup ${b.email} dari ${formatTime(b.created_at)}: ${b.items} item, dan ${b.trashed} di sampah`
+          + `${attached ? `, dengan ${attached} lampiran` : ''}. ${bad.length ? `${bad.join(' dan ')}. Sisanya bisa dibuka.` : 'Semuanya bisa dibuka.'}`;
       },
     }), result);
 }

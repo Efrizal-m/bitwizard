@@ -30,8 +30,8 @@ ikut di-build.
   dibaca skrip mana pun. Lewat HTTPS, cookie itu juga `Secure` dan berawalan `__Host-`.
 - **Penyimpanan browser** tidak dipakai, kecuali kalau kamu menyalakan [akses offline](#akses-offline).
   Setelah halaman dimuat ulang, vault diambil lagi dari server dan master password diminta kembali.
-- **File impor, ekspor, dan backup** dibuka dan ditulis di worker. Server hanya menerima item yang sudah
-  dienkripsi. Pengecualiannya pemulihan: isi backup dikirim ke server baru setelah dibuka, tetapi isinya
+- **File impor, ekspor, backup, dan lampiran** dibuka dan ditulis di worker. Server hanya menerima item dan
+  lampiran yang sudah dienkripsi. Pengecualiannya pemulihan: isi backup dikirim ke server baru setelah dibuka, tetapi isinya
   sama dengan yang memang disimpan server, yaitu item yang masih terenkripsi.
 - **Kunci backup** diserahkan browser ke server saat master password diketik. Kunci itu hanya bisa
   membuka file backup, bukan vault di dalamnya. Lihat [crypto-spec.md](crypto-spec.md).
@@ -78,6 +78,40 @@ revisi tertentu.
 Browser boleh menghapus salinan ini sendiri, misalnya saat ruang penyimpanan hampir habis. Safari menghapusnya
 kalau BitWizard tidak dibuka selama 7 hari, kecuali BitWizard sudah ditambahkan ke Layar Utama. Akses offline butuh
 HTTPS, atau alamat `127.0.0.1` lewat terowongan SSH.
+
+## Kartu dan identitas
+
+Selain login dan catatan, sebuah item bisa berupa kartu (nomor, nama, masa berlaku, kode keamanan, PIN) atau
+identitas (nama lengkap, NIK, tanggal lahir, alamat, NPWP, paspor, SIM, dan seterusnya). Yang tidak diisi tidak
+ditampilkan. Nomor kartu, NIK, dan nomor lain yang rawan disembunyikan sampai kamu menekan Lihat, dan di daftar
+hanya empat angka terakhir kartunya yang tampil. Kalau nomor kartu salah ketik, form memberi tahu, karena angka
+terakhir di kartu adalah angka pemeriksa.
+
+Kartu dan identitas dari Bitwarden masuk apa adanya. Kalau kamu mengimpor sebelum versi ini, keduanya masih
+berupa catatan dengan tag `#kartu` dan `#identitas`: impor file yang sama sekali lagi, periksa hasilnya, lalu
+hapus catatan lamanya.
+
+## Lampiran
+
+Setiap item bisa membawa file: foto KTP, kode cadangan, sertifikat. Tekan **Lampirkan file** di halaman item.
+
+- **Batasnya** 10 MB per file dan 50 MB untuk seluruh vault, termasuk yang ada di sampah. Semua lampiran ikut di
+  setiap file backup, jadi ini tempat untuk dokumen penting, bukan pengganti Google Drive.
+- **Foto besar** bisa diperkecil sebelum dikirim. BitWizard menunjukkan ukuran sebelum dan sesudahnya, lalu kamu
+  yang memutuskan. Sisi panjangnya jadi 2400 piksel, cukup untuk membaca tulisan di foto satu halaman surat. Data
+  di dalam foto, seperti lokasi, ikut hilang.
+- **Lihat** membuka foto dan file teks tanpa menyimpannya di perangkat. File lain, seperti PDF, harus diunduh dulu.
+- **Unduh** menyimpan salinan tanpa enkripsi. Hapus salinan itu setelah dipakai, juga dari tempat sampah
+  perangkatnya.
+- **Hapus** berlaku langsung, tidak lewat sampah. Kalau item-nya yang dibuang ke sampah, lampirannya ikut, dan
+  kembali saat item itu dipulihkan.
+- Filter **Lampiran** di atas daftar menampilkan item yang punya file beserta ukurannya, dan total yang terpakai.
+
+Nama file, isinya, dan ukuran persisnya tidak terlihat oleh server; lihat [crypto-spec.md](crypto-spec.md#lampiran).
+Di CLI, hal yang sama ada di `bwz files`. Ekstensi hanya menampilkan nama filenya.
+
+Isi lampiran tidak ikut disalin untuk [akses offline](#akses-offline). Ekspor terenkripsi membawanya, sedangkan
+ekspor ke format Bitwarden tidak, karena format itu tidak punya tempat untuk file.
 
 ## Password lama
 
@@ -126,6 +160,8 @@ Penilaian yang sama berlaku untuk master password baru dan password ekspor.
 - Isi vault selalu ditampilkan sebagai teks, tidak pernah sebagai HTML. Di browser yang mendukung
   Trusted Types, aturan itu juga dipaksakan oleh browser.
 - Hanya alamat `http` dan `https` yang menjadi tautan.
+- Lampiran tidak pernah dibuka sebagai halaman. Foto digambar ke kanvas, teks tampil sebagai teks, dan selain
+  itu hanya bisa diunduh.
 - Server menolak permintaan yang mengubah data bila berasal dari situs lain.
 - Master password diminta lagi untuk mengubah verifikasi dua langkah, menghubungkan atau memutuskan
   Google Drive dan notifikasi, dan mengekspor. Halaman yang ditinggal terbuka tidak cukup untuk itu.
@@ -141,7 +177,7 @@ Penilaian yang sama berlaku untuk master password baru dan password ekspor.
   Untuk akun terpenting, seperti email dan akun Google yang menyimpan backup, aplikasi autentikator
   terpisah tetap lebih aman.
 - Peringatan di luar aplikasi, misalnya saat backup gagal, hanya datang kalau [notifikasi](notifikasi.md) sudah diatur.
-- Salinan offline di browser hanya bisa dibaca, dan bukan pengganti [backup](backup.md).
+- Salinan offline di browser hanya bisa dibaca, tidak memuat isi lampiran, dan bukan pengganti [backup](backup.md).
 
 ## Pengujian
 

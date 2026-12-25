@@ -112,7 +112,7 @@ export async function offlinePage(app) {
       h('p', {}, 'Simpan salinan vault di perangkat ini, supaya tetap bisa dibuka saat server mati atau perangkat ini tidak tersambung.'),
       h('ul', { class: 'facts' },
         h('li', {}, 'Salinannya terenkripsi, dan hanya terbuka dengan master password.'),
-        h('li', {}, 'Tanpa server, isi vault hanya bisa dibaca, disalin, dan diekspor.'),
+        h('li', {}, 'Tanpa server, isi vault hanya bisa dibaca, disalin, dan diekspor. Isi lampiran tidak ikut disalin ke sini.'),
         h('li', {}, 'Salinan terhapus saat kamu keluar di perangkat ini. Kalau kamu mengeluarkan perangkat ini lewat perangkat lain, salinannya terhapus begitu tersambung lagi ke server.')),
       state.master ? h('p', { class: 'warning' }, 'Master password-mu mudah ditebak, dan orang yang memegang salinan ini bisa mencoba tanpa batas. ',
         h('a', { href: '#/account/password' }, 'Ganti dulu'), '.') : '',
@@ -127,7 +127,7 @@ export async function offlinePage(app) {
   function here({ copy, problem }) {
     const row = (label, value) => h('div', { class: 'line' }, h('dt', {}, label), h('dd', {}, h('div', { class: 'value' }, value)));
     return [
-      h('p', {}, 'BitWizard bisa dibuka di perangkat ini tanpa server. Selama itu isinya hanya bisa dibaca, disalin, dan diekspor. Salinannya diperbarui setiap kali kamu membuka vault dan server terjangkau.'),
+      h('p', {}, 'BitWizard bisa dibuka di perangkat ini tanpa server. Selama itu isinya hanya bisa dibaca, disalin, dan diekspor, dan lampiran tidak bisa dibuka. Salinannya diperbarui setiap kali kamu membuka vault dan server terjangkau.'),
       h('dl', { class: 'lines' },
         row('Isi', `${copy.items} item (${formatSize(copy.size)})`),
         row('Terakhir', formatTime(copy.synced_at))),

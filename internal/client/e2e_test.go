@@ -517,6 +517,8 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		"field":           "canary-field-2290",
 		"totp":            "CANARYTOTPJBSWY3DP",
 		"imported":        "canary-import-5501",
+		"file name":       "canary-file-6038.txt",
+		"file content":    "canary-content-1187",
 	}
 	if err := Setup(ctx, e.api(), testEmail, canaries["master password"], e.token); err != nil {
 		t.Fatal(err)
@@ -538,13 +540,14 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 	if _, err := v.Update(ctx, added.ID, item); err != nil {
 		t.Fatal(err)
 	}
+	attach(t, v, added.ID, canaries["file name"], []byte(canaries["file content"]))
 	keys, _ := vaultcrypto.DeriveMasterKeys([]byte(canaries["master password"]), v.State.KDF)
 	mustSync(t, v) // supplies the key for backups
 	im, err := v.ReadImport([]byte("name,url,username,password,note\nSitus,https://example.com,budi,"+canaries["imported"]+",\n"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != 1 {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != 1 {
 		t.Fatalf("import: %d, %v", n, err)
 	}
 	secret, _ := v.NewTwoFactorSecret()
@@ -572,15 +575,19 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		}
 		disk = append(disk, raw...)
 	}
-	file, err := e.backups.Latest()
+	name, _, err := e.backups.Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(e.dir, "backups", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Unlike the database, a backup does not even show whose it is.
-	if strings.Contains(file.Content, testEmail) || !strings.Contains(file.Content, `"format":"bitwizard-backup"`) {
+	if bytes.Contains(file, []byte(testEmail)) || !bytes.Contains(file, []byte(`"format":"bitwizard-backup"`)) {
 		t.Error("the backup is not encrypted as a whole")
 	}
-	disk = append(disk, file.Content...)
+	disk = append(disk, file...)
 	logs := e.logs.Bytes()
 	if !bytes.Contains(disk, []byte(testEmail)) || !bytes.Contains(logs, []byte(`"path":"/api/v1/items"`)) {
 		t.Fatal("control check failed: the scan is not looking at the server's database and log")

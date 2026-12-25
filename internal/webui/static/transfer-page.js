@@ -20,16 +20,16 @@ export function importPage(app) {
   };
 
   // The password form stays until the file is open, because it shows a wrong password.
-  async function read(text, password) {
+  async function read(chosen, password) {
     problem.hidden = true;
     try {
-      show(await app.call('readImport', { file: text, password }), () => read(text, password));
+      show(await app.call('readImport', { password }, chosen), () => read(chosen, password));
     } catch (err) {
       if (err.code !== 'file_needs_password') throw err;
       const secret = passwordField('Password file', { hint: 'Yang kamu buat saat mengekspor.' });
       place.replaceChildren(form({
         fields: [secret.row], submit: 'Buka file', working: 'Membuka\u2026', errors: { wrong_password: 'Password file salah.' },
-        action: () => read(text, secret.input.value),
+        action: () => read(chosen, secret.input.value),
       }));
       secret.input.focus();
     }
@@ -42,7 +42,8 @@ export function importPage(app) {
     place.replaceChildren(
       h('h2', {}, count ? `${count} item baru dari ${sources[found.source]}` : 'Tidak ada item baru'),
       h('ul', { class: 'facts' },
-        count ? h('li', {}, `${words.length > 1 ? `${words.slice(0, -1).join(', ')} dan ${words.at(-1)}` : words[0]} akan ditambahkan.`) : '',
+        count ? h('li', {}, `${words.length > 1 ? `${words.slice(0, -1).join(', ')} dan ${words.at(-1)}` : words[0]} akan ditambahkan${found.files ? `, dengan ${found.files} lampiran` : ''}.`) : '',
+        found.files_broken ? h('li', {}, `${found.files_broken} lampiran di file ini rusak atau hilang, jadi tidak ikut.`) : '',
         found.converted ? h('li', {}, `${found.converted} catatan di antaranya kunci SSH, rekening, atau sejenisnya. Isinya disimpan sebagai field.`) : '',
         found.duplicates ? h('li', {}, `${found.duplicates} dilewati karena sama persis dengan item yang sudah ada.`) : '',
         found.too_large ? h('li', {}, `Terlalu besar, jadi tidak ikut: ${list(found.too_large)}.`) : '',
@@ -81,7 +82,7 @@ export function importPage(app) {
     name = chosen.name;
     place.replaceChildren(h('p', { class: 'hint' }, 'Membaca file\u2026'));
     try {
-      await read(await chosen.text());
+      await read(chosen);
     } catch (err) {
       place.replaceChildren();
       fail(err);
@@ -101,7 +102,11 @@ export function importPage(app) {
 
 export function exportPage(app) {
   const place = h('div', { class: 'part' });
-  const done = (out) => app.notify(`${out.items} item disimpan ke file.${out.broken ? ` ${out.broken} item rusak tidak ikut.` : ''}`);
+  const done = (out, why) => app.notify([
+    `${out.items} item${out.files ? ` dan ${out.files} lampiran` : ''} disimpan ke file.`,
+    out.broken && `${out.broken} item rusak tidak ikut.`,
+    out.files_missing && `${out.files_missing} lampiran tidak ikut, ${why}.`,
+  ].filter(Boolean).join(' '), out.files_missing ? { duration: 20_000 } : {});
 
   function encrypted() {
     const password = passwordField('Password file', { hint: 'Tanpa password ini, file tidak bisa dibuka. Catat bersama master password.' });
@@ -114,10 +119,10 @@ export function exportPage(app) {
         const out = await app.call('export', { password: master.input.value, next: password.input.value });
         saveFile(`bitwizard-ekspor-${today()}.bitwizard`, out.content);
         body.reset();
-        done(out);
+        done(out, 'karena server tidak terjangkau atau isinya rusak');
       },
     });
-    return [h('p', {}, 'Salinan untuk disimpan di luar server, misalnya di USB. Buat yang baru sebulan sekali. File ini bisa diimpor lagi ke BitWizard mana pun.'), body];
+    return [h('p', {}, 'Salinan untuk disimpan di luar server, misalnya di USB. Buat yang baru sebulan sekali. Lampiran ikut di dalamnya. File ini bisa diimpor lagi ke BitWizard mana pun.'), body];
   }
 
   function plain() {
@@ -128,12 +133,12 @@ export function exportPage(app) {
         const out = await app.call('export', { password: master.input.value });
         saveFile(`bitwizard-ekspor-${today()}.json`, out.content);
         body.reset();
-        done(out);
+        done(out, 'karena format ini tidak punya tempat untuk itu');
       },
     });
     return [
       h('p', { class: 'warning' }, 'Siapa pun yang mendapat file ini bisa membaca semua password-mu. Pakai hanya untuk pindah ke aplikasi lain, lalu langsung hapus.'),
-      h('p', {}, 'Formatnya JSON Bitwarden, yang bisa dibaca kebanyakan password manager. Bitwarden hanya mengenal satu folder per item, jadi hanya tag pertama yang terbawa ke sana.'),
+      h('p', {}, 'Formatnya JSON Bitwarden, yang bisa dibaca kebanyakan password manager. Bitwarden hanya mengenal satu folder per item, jadi hanya tag pertama yang terbawa ke sana. Lampiran tidak ikut; unduh satu per satu dari item-nya.'),
       body];
   }
 

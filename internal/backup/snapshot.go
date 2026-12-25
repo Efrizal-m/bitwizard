@@ -41,14 +41,18 @@ func (r *Runner) export(ctx context.Context, snap *store.Snapshot, conn *api.Dri
 	for _, e := range snap.Audit {
 		out.Audit = append(out.Audit, api.AuditEvent{At: e.At, Type: e.Type, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
 	}
+	for _, a := range snap.Attachments {
+		out.Attachments = append(out.Attachments, api.SnapshotAttachment(a))
+	}
 	var err error
 	out.Notify, err = notify.Load(ctx, r.Store, r.Ring)
 	return out, err
 }
 
 // Recover fills this server's empty database from a snapshot. The caller has checked the
-// snapshot. It returns store.ErrInitialized if there is an account already.
-func (r *Runner) Recover(ctx context.Context, in *api.Snapshot) error {
+// snapshot. blob returns the content of the next attachment in it. Recover returns
+// store.ErrInitialized if there is an account already.
+func (r *Runner) Recover(ctx context.Context, in *api.Snapshot, blob func(store.Attachment) ([]byte, error)) error {
 	a := in.Account
 	snap := &store.Snapshot{User: store.User{
 		ID: a.UserID, Email: a.Email, KDF: a.KDF, AuthHash: a.AuthHash, WrappedVaultKey: a.WrappedVaultKey,
@@ -72,7 +76,10 @@ func (r *Runner) Recover(ctx context.Context, in *api.Snapshot) error {
 	for _, e := range in.Audit {
 		snap.Audit = append(snap.Audit, store.AuditEvent{Type: e.Type, At: e.At, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
 	}
-	if err := r.Store.Restore(ctx, snap); err != nil {
+	for _, a := range in.Attachments {
+		snap.Attachments = append(snap.Attachments, store.Attachment(a))
+	}
+	if err := r.Store.Restore(ctx, snap, blob); err != nil {
 		return err
 	}
 	if in.Notify != nil {

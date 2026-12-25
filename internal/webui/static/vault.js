@@ -32,7 +32,7 @@ export class Vault {
       this.#pending.delete(data.id);
       const { result, error } = JSON.parse(data.reply);
       if (error) reject(new VaultError(error));
-      else resolve(result);
+      else resolve(data.content ? { ...result, content: data.content } : result);
     });
     worker.addEventListener('error', (event) => {
       if (worker === this.#worker) this.#onFatal(event.message || 'worker failed to load');
@@ -40,11 +40,12 @@ export class Vault {
     this.#worker = worker;
   }
 
-  call(method, params = {}) {
+  /** Some calls take a file, and some have one in their result: its content, as bytes. */
+  call(method, params = {}, file = undefined) {
     return new Promise((resolve, reject) => {
       const id = this.#nextID++;
       this.#pending.set(id, { resolve, reject });
-      this.#worker.postMessage({ id, method, params });
+      this.#worker.postMessage({ id, method, params, file });
     });
   }
 

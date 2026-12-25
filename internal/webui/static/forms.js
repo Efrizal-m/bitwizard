@@ -48,7 +48,7 @@ export function form({ fields, submit, working, action, errors, extra, danger })
   }, fields, problem, h('div', { class: 'actions' }, button, extra));
 }
 
-/** Saves text as a file on this device. */
+/** Saves a file, given as text or as bytes, on this device. */
 export function saveFile(name, content) {
   const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
   const link = h('a', { href: url, download: name });

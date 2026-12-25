@@ -1,5 +1,5 @@
 // Everything that is in an item, for the web vault and the extension's popup.
-import { h, formatDate, formatTime } from './dom.js';
+import { h, formatDate, formatSize, formatTime } from './dom.js';
 import { formerPasswords } from './former-passwords.js';
 import { expired, kinds, shownExpiry } from './kinds.js';
 import { codeNow, liveCode } from './live-code.js';
@@ -28,6 +28,11 @@ function secretLine(app, label, secret, remarks, look) {
 /** A line of text that may have lines of its own. */
 const textLine = (app, label, text) => line(label, text.includes('\n') ? h('p', { class: 'notes' }, text) : text, copyButton(app, label, text));
 
+/** What the extension says about attachments. */
+const fileNames = ({ attachments }) => h('div', { class: 'value' },
+  attachments.map((file) => h('p', {}, `${file.name} (${formatSize(file.size)})`)),
+  h('p', { class: 'hint' }, 'Buka item ini di web vault untuk melihat atau mengunduhnya.'));
+
 /** A part that only cards or only identities have. */
 function partLine(app, { key, label, hidden }, value) {
   if (key === 'number') return secretLine(app, label, value, null, cardLook(value));
@@ -42,8 +47,11 @@ function partLine(app, { key, label, hidden }, value) {
   return row;
 }
 
-/** One ruled line for each part of an item. remarks goes below the password. */
-export function itemLines(app, entry, remarks) {
+/**
+ * One ruled line for each part of an item. remarks goes below the password. files is how
+ * to show the attachments where there is more to do with them than to know that they exist.
+ */
+export function itemLines(app, entry, { remarks, files = fileNames } = {}) {
   const lines = [];
   for (const part of kinds[entry.type]?.parts ?? []) {
     const value = entry.details?.[part.key];
@@ -63,6 +71,7 @@ export function itemLines(app, entry, remarks) {
     lines.push(f.hidden ? secretLine(app, f.name, f.value) : textLine(app, f.name, f.value));
   }
   if (entry.notes) lines.push(line('Catatan', h('p', { class: 'notes' }, entry.notes), copyButton(app, 'Catatan', entry.notes)));
+  if (entry.attachments?.length) lines.push(h('div', { class: 'line' }, h('dt', {}, 'Lampiran'), h('dd', {}, files(entry))));
   if (entry.tags?.length) lines.push(line('Tag', entry.tags.map((tag) => `#${tag}`).join(' ')));
   lines.push(line('Diubah', formatTime(entry.updated_at)));
   if (entry.history?.length) lines.push(h('div', { class: 'line' }, h('dt', {}, 'Password lama'), h('dd', {}, formerPasswords(app, entry))));

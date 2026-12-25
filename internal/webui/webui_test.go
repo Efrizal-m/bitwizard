@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -256,5 +258,50 @@ func TestKindsAreTheSameAsInTheCore(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("kinds.js has\n%+v\nand the core\n%+v", got, want)
+	}
+}
+
+func TestFileSizeLimitIsTheSameAsInTheCore(t *testing.T) {
+	raw, err := static.ReadFile("static/attachments.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`const MAX_FILE_SIZE = ([\d_]+);`).FindSubmatch(raw)
+	if m == nil || strings.ReplaceAll(string(m[1]), "_", "") != strconv.Itoa(client.MaxFileSize) {
+		t.Errorf("attachments.js has %q, and the core %d", m, client.MaxFileSize)
+	}
+}
+
+// Without a message of its own, a failure shows up as English text.
+func TestFailuresHaveMessages(t *testing.T) {
+	raw, err := static.ReadFile("static/messages.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^  (\w+): '`).FindAllStringSubmatch(string(raw), -1) {
+		messages[m[1]] = true
+	}
+	// Pages deal with these themselves, or they are a mistake of the page.
+	silent := map[string]bool{
+		"bad_request": true, "exists": true, "invalid": true, "locked": true, "not_initialized": true, "totp_required": true,
+		"rate_limited": true, "notify_refused": true, "file_needs_password": true,
+	}
+	found := 0
+	for file, constant := range map[string]string{
+		"../api/api.go": `\bCode\w+\s*=\s*"(\w+)"`, "../client/recover.go": `\bFile\w+\s*=\s*"(\w+)"`, "../bridge/bridge.go": `\bcode\w+\s*=\s*"(\w+)"`,
+	} {
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(constant).FindAllStringSubmatch(string(source), -1) {
+			if found++; messages[m[1]] == silent[m[1]] {
+				t.Errorf("%s: %q has a message: %t", file, m[1], messages[m[1]])
+			}
+		}
+	}
+	if found < 40 {
+		t.Errorf("only %d codes found", found)
 	}
 }
