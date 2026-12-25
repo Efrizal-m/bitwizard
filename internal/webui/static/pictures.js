@@ -3,6 +3,7 @@ import { h } from './dom.js';
 
 const LONG_SIDE = 2400; // dots, which makes about 200 to the inch for a whole letter
 const WORTH_IT = 1_500_000; // bytes, from where on the size matters
+const TOO_MUCH = 50_000_000; // for the memory of a phone, and no photo is that large
 
 /** Reads a picture, the right way up. Fails if the browser does not know its format. */
 export async function decode(blob) {
@@ -41,7 +42,7 @@ function faithful() {
 
 /** Makes a smaller file of a large photo. Resolves to null if that is not worth it. */
 export async function shrink(file) {
-  if (file.size < WORTH_IT || !/^image\/(?!gif|svg)/.test(file.type) || !faithful()) return null;
+  if (file.size < WORTH_IT || file.size > TOO_MUCH || !/^image\/(?!gif|svg)/.test(file.type) || !faithful()) return null;
   try {
     const canvas = draw(await decode(file), LONG_SIDE);
     const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/jpeg', 0.8); });

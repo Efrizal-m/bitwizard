@@ -30,6 +30,7 @@ const (
 	FileNeedsPassword      = "file_needs_password"      // an encrypted export, and no password was given
 	FileBitwardenEncrypted = "file_bitwarden_encrypted" // an encrypted export from Bitwarden
 	FileBitwardenCSV       = "file_bitwarden_csv"       // Bitwarden's CSV, which leaves too much out
+	FileZip                = "file_zip"                 // Bitwarden's export with attachments, or any other archive
 )
 
 func fileError(code, format string, args ...any) error {

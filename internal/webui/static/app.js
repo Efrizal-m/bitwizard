@@ -233,7 +233,10 @@ const app = {
 
   /** Shows an item again after a change, unless the user is somewhere else by now. */
   async reopen(entry) {
-    if (app.route?.name === 'item' && app.route.id === entry.id) await showRoute();
+    if (app.route?.name !== 'item' || app.route.id !== entry.id) return;
+    const { scrollTop } = leaf;
+    await showRoute();
+    if (leaf) leaf.scrollTop = scrollTop;
   },
 
   async trash(entry) {

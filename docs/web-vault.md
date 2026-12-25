@@ -111,7 +111,9 @@ Nama file, isinya, dan ukuran persisnya tidak terlihat oleh server; lihat [crypt
 Di CLI, hal yang sama ada di `bwz files`. Ekstensi hanya menampilkan nama filenya.
 
 Isi lampiran tidak ikut disalin untuk [akses offline](#akses-offline). Ekspor terenkripsi membawanya, sedangkan
-ekspor ke format Bitwarden tidak, karena format itu tidak punya tempat untuk file.
+ekspor ke format Bitwarden tidak, karena format itu tidak punya tempat untuk file. Lampiran yang ada di Bitwarden
+juga tidak ikut terimpor: ekspor vault-nya sebagai `.zip (with attachments)`, impor file `.json` di dalamnya, lalu
+lampirkan file-filenya sendiri.
 
 ## Password lama
 

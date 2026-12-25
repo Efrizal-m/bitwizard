@@ -148,7 +148,7 @@ func TestImportFromBrowsers(t *testing.T) {
 func TestFilesThatCannotBeImported(t *testing.T) {
 	_, v := signedIn(t)
 	for data, code := range map[string]string{
-		"": FileEmpty, "halo dunia": FileUnknown, "a,b,c\n1,2,3\n": FileUnknown, "\x89PNG\x00\xff": FileUnknown,
+		"": FileEmpty, "halo dunia": FileUnknown, "a,b,c\n1,2,3\n": FileUnknown, "\x89PNG\x00\xff": FileUnknown, "PK\x03\x04\x14\x00": FileZip,
 		"name,url,username,password,note\n":       FileEmpty,
 		"name,url,username,password\n\"a,b,c,d\n": FileDamaged,
 		"{": FileDamaged, `{"a":1}`: FileUnknown,

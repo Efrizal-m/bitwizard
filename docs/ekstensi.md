@@ -124,6 +124,8 @@ menyembunyikan menunya dan membuat pengguna mengkliknya tanpa sadar.
   melihat atau menambah lampiran, sampah, kesehatan password, impor, dan ekspor. Popup punya tautan ke web vault
   untuk itu. Kartu dan identitas bisa dibuka dan disalin dari popup, tetapi tidak diisikan ke halaman.
 - Versi sebelum 0.5.0 belum mengenal password lama, dan membuangnya dari sebuah item ketika mengubah item itu.
+- Versi sebelum 0.6.0 belum mengenal kartu, identitas, dan lampiran. Kartu dan identitas tampil di sana seperti
+  login tanpa username. Tidak ada yang hilang, juga kalau item-nya diubah dari sana.
 - Passkey tidak didukung.
 - Belum tersedia untuk browser HP. Di HP, pakai web vault.
 

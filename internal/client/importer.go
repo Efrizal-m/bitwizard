@@ -290,6 +290,8 @@ func parseImport(data []byte, password string) (*Import, error) {
 		return parseExport(f, password)
 	case !errors.Is(err, vaultcrypto.ErrNotSealedFile):
 		return nil, &FileError{Code: FileDamaged, Err: err}
+	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
+		return nil, fileError(FileZip, "this is a zip file; unpack it, and import the .json file that is in it")
 	case !utf8.Valid(data):
 		return nil, fileError(FileUnknown, "this is not a text file")
 	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):

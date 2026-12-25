@@ -40,6 +40,7 @@ const texts = {
   file_is_backup: 'Ini file backup server. Backup dipulihkan dari halaman pertama di server baru yang belum punya akun.',
   file_is_export: 'Ini file ekspor, bukan backup. Masukkan lewat halaman Impor.',
   file_bitwarden_encrypted: 'Ekspor Bitwarden ini terenkripsi. Ekspor ulang dari Bitwarden dengan format .json biasa.',
+  file_zip: 'Ini file .zip. Buka dulu, lalu pilih file .json di dalamnya. Lampiran dari Bitwarden belum bisa diimpor, jadi lampirkan sendiri ke item-nya.',
   file_bitwarden_csv: 'Format CSV dari Bitwarden tidak memuat semuanya. Ekspor ulang dari Bitwarden dengan format .json.',
 
   backup_no_key: 'Backup menunggu kunci dari perangkatmu. Kunci vault ini, lalu buka lagi dengan master password.',
