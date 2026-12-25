@@ -108,6 +108,10 @@ type Vault struct {
 	// the leak service since the vault was opened.
 	report *Health
 	leaks  map[digest]int
+	// changed is for Changed, and erased for Missing: the items that this vault has heard
+	// were erased.
+	changed bool
+	erased  map[string]bool
 }
 
 // Login authenticates and returns an unlocked vault with an empty local cache. If the
@@ -146,15 +150,17 @@ func Login(ctx context.Context, a *API, email, password, code, device string) (*
 
 // Resume returns a locked, empty vault for the session the caller is already signed in
 // with. A browser uses it after a reload, when only its session cookie has survived.
-func Resume(ctx context.Context, a *API) (*Vault, error) {
-	var info api.SessionInfo
-	if err := a.do(ctx, methodGet, api.Prefix+"/session", nil, &info); err != nil {
-		return nil, err
-	}
-	return &Vault{API: a, State: &State{
-		Server: a.BaseURL, Email: info.Email, UserID: info.UserID, SessionToken: a.Token, SessionID: info.SessionID,
-		KDF: info.KDF, WrappedVaultKey: info.WrappedVaultKey, Items: map[string]api.Item{},
-	}}, nil
+func Resume(a *API, info api.SessionInfo) *Vault {
+	v := &Vault{API: a, State: &State{Server: a.BaseURL, UserID: info.UserID, SessionToken: a.Token, Items: map[string]api.Item{}}}
+	v.Renew(info)
+	return v
+}
+
+// Renew brings what is known about the account up to date, without touching its items.
+func (v *Vault) Renew(info api.SessionInfo) {
+	st := v.State
+	v.changed = v.changed || st.Email != info.Email || !bytes.Equal(st.WrappedVaultKey, info.WrappedVaultKey)
+	st.Email, st.SessionID, st.KDF, st.WrappedVaultKey = info.Email, info.SessionID, info.KDF, info.WrappedVaultKey
 }
 
 // Open returns a locked vault for a saved state. a may be nil to work offline.
@@ -236,6 +242,7 @@ func (v *Vault) Sync(ctx context.Context) (int, error) {
 // can go on using the vault while Fetch waits for the network.
 type Pull struct {
 	api         *API
+	database    string
 	since, seen int64
 	auth        []byte // proof for handing over the backup key; both nil if there is none
 	backup      []byte
@@ -248,12 +255,13 @@ type Changes struct {
 	keysUsed bool
 }
 
+// Rebuilt reports that the server's history is not the one that the local copy followed.
+// Applying the changes replaces the copy, and what only the copy had is lost.
+func (c *Changes) Rebuilt() bool { return c.rebuild }
+
 // StartSync notes what the local copy already has.
 func (v *Vault) StartSync() *Pull {
-	p := &Pull{api: v.API, since: v.State.LastRev, seen: v.State.LastRev}
-	for _, it := range v.State.Items {
-		p.seen = max(p.seen, it.Rev) // what this device stored itself since the last sync
-	}
+	p := &Pull{api: v.API, database: v.State.Database, since: v.State.LastRev, seen: v.State.Seen()}
 	if v.fresh != nil {
 		p.auth, p.backup = bytes.Clone(v.fresh.Auth), bytes.Clone(v.fresh.Backup)
 	}
@@ -271,9 +279,9 @@ func (p *Pull) Fetch(ctx context.Context) (*Changes, error) {
 		return nil, err
 	}
 	out := &Changes{res: res, keysUsed: true}
-	if res.LatestRev < p.seen {
-		// The server's history is behind ours, as after its database was put back.
-		// Its copy is the truth now, so rebuild the cache from scratch.
+	if res.LatestRev < p.seen || p.database != "" && res.Database != "" && res.Database != p.database {
+		// The server's history is behind ours, as after its database was put back, or it is
+		// another one. Its copy is the truth now, so rebuild the cache from scratch.
 		if out.res, err = p.fetch(ctx, 0); err != nil {
 			return nil, err
 		}
@@ -302,7 +310,8 @@ func (v *Vault) Apply(c *Changes) int {
 	for _, it := range c.res.Items {
 		v.merge(it)
 	}
-	v.State.LastRev = c.res.LatestRev
+	v.changed = v.changed || c.rebuild || v.State.LastRev != c.res.LatestRev || v.State.Database != c.res.Database
+	v.State.LastRev, v.State.Database = c.res.LatestRev, c.res.Database
 	if c.keysUsed {
 		v.forgetFresh()
 	}
@@ -310,15 +319,39 @@ func (v *Vault) Apply(c *Changes) int {
 }
 
 func (v *Vault) merge(it api.Item) {
-	v.report = nil
+	v.report, v.changed = nil, true
 	if it.Purged {
 		delete(v.State.Items, it.ID)
+		if v.erased == nil {
+			v.erased = map[string]bool{}
+		}
+		v.erased[it.ID] = true
 		return
 	}
 	if cur, ok := v.State.Items[it.ID]; ok && cur.Rev > it.Rev {
 		return
 	}
 	v.State.Items[it.ID] = it
+}
+
+// Changed reports whether State has changed since the last time that this was asked.
+func (v *Vault) Changed() bool {
+	changed := v.changed
+	v.changed = false
+	return changed
+}
+
+// Missing counts the items of an earlier state that would be lost with it: those that
+// this vault does not have, or only as an older version. Items that were erased on
+// purpose do not count.
+func (v *Vault) Missing(old *State) int {
+	n := 0
+	for id, it := range old.Items {
+		if cur, ok := v.State.Items[id]; !v.erased[id] && (!ok || cur.Rev < it.Rev) {
+			n++
+		}
+	}
+	return n
 }
 
 func (v *Vault) decrypt(it api.Item) (*Entry, error) {
@@ -590,7 +623,7 @@ func (v *Vault) ChangePassword(ctx context.Context, current, next string) error 
 	if err != nil {
 		return err
 	}
-	v.State.KDF, v.State.WrappedVaultKey = kdf, wrapped
+	v.State.KDF, v.State.WrappedVaultKey, v.changed = kdf, wrapped, true
 	v.forgetFresh() // those keys belong to the old password
 	return nil
 }

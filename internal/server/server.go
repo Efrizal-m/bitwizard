@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +84,7 @@ type Server struct {
 	onSetupDone func()
 	now         func() time.Time
 	secret      []byte // keys the fake prelogin salts
+	database    string // see api.SyncResponse
 	dummyHash   []byte // compared against when the account does not exist
 	limiter     *limiter
 }
@@ -113,6 +115,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.secret = secret
+	// The secret is as old as the database and in no backup, so it can name the database.
+	id := hmac.New(sha256.New, secret)
+	id.Write([]byte("database-id"))
+	s.database = hex.EncodeToString(id.Sum(nil)[:16])
 	return s, nil
 }
 
@@ -352,12 +358,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	n, err := s.st.CountUsers(r.Context())
-	if err != nil {
+	user, err := s.st.FirstUser(r.Context())
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Status{Initialized: n > 0, Version: s.version})
+	out := api.Status{Initialized: user != nil, Version: s.version}
+	// Only a client that has been signed in knows the name of the database.
+	if named := r.URL.Query().Get("database"); user != nil && subtle.ConstantTimeCompare([]byte(named), []byte(s.database)) == 1 {
+		rev, ok := queryInt(r, "rev", -1)
+		out.Holds = ok && rev >= 0 && rev <= user.Rev
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // checkSetupToken lets only someone who can read the server's files create its account.
@@ -621,7 +633,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, a authed) {
 		s.internal(w, r, err)
 		return
 	}
-	out := api.SyncResponse{LatestRev: latest, Items: make([]api.Item, 0, len(items)), BackupKeyNeeded: a.user.BackupKey == nil}
+	out := api.SyncResponse{LatestRev: latest, Items: make([]api.Item, 0, len(items)), BackupKeyNeeded: a.user.BackupKey == nil, Database: s.database}
 	for i := range items {
 		out.Items = append(out.Items, toAPIItem(&items[i]))
 	}

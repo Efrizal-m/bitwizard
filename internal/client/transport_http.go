@@ -61,7 +61,7 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return decodeError(resp.StatusCode, resp.Status, raw)
+		return decodeError(resp.StatusCode, raw)
 	}
 	if out == nil {
 		return nil
