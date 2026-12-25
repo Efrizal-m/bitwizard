@@ -30,6 +30,12 @@ jobs:
       - name: Vet
         run: make vet
 
+      - name: Static analysis
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          staticcheck ./...
+          GOOS=js GOARCH=wasm staticcheck ./cmd/webvault ./internal/client
+
       - name: Tests with the race detector
         run: go test -race ./...
 
