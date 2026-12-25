@@ -94,7 +94,7 @@ function showDrive(app, place, status, show) {
     } }, 'Putuskan Google Drive');
     place.replaceChildren(
       h('p', {}, drive.account ? `Terhubung sebagai ${drive.account}. ` : 'Terhubung. ',
-        'File disimpan di folder BitWizard Backup selama 30 hari. Server hanya bisa mengakses file yang dibuatnya sendiri, bukan isi Drive-mu yang lain.'),
+        'File disimpan di folder BitWizard Backup selama 30 hari, atau lebih singkat kalau semuanya lebih dari 500 MB. Server hanya bisa mengakses file yang dibuatnya sendiri, bukan isi Drive-mu yang lain.'),
       h('div', { class: 'actions' }, button));
     return;
   }
