@@ -20,7 +20,7 @@ type Export struct {
 
 // Export writes the vault to a file that password opens.
 func (v *Vault) Export(password string) (*Export, error) {
-	if err := CheckMasterPassword(password); err != nil {
+	if err := CheckMasterPassword(password, v.State.Email); err != nil {
 		return nil, err
 	}
 	entries, out, err := v.toExport()
@@ -82,6 +82,9 @@ func (v *Vault) ExportPlain() (*Export, error) {
 				kind = bitwardenHidden
 			}
 			x.Fields = append(x.Fields, bitwardenField{Name: f.Name, Value: f.Value, Type: kind})
+		}
+		for _, old := range e.History {
+			x.PasswordHistory = append(x.PasswordHistory, bitwardenOldPassword{LastUsedDate: isoTime(old.ReplacedAt), Password: old.Password})
 		}
 		if e.Type == TypeNote {
 			x.Type, x.SecureNote = bitwardenNoteType, &bitwardenNote{}

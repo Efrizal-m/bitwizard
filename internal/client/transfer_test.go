@@ -37,7 +37,7 @@ func TestImportFromBitwarden(t *testing.T) {
 		t.Fatal(err)
 	}
 	im := readImport(t, v, string(raw), "")
-	if im.Source != SourceBitwarden || im.Logins != 2 || im.Notes != 6 || im.Converted != 5 || im.Duplicates != 1 || im.Histories != 1 ||
+	if im.Source != SourceBitwarden || im.Logins != 2 || im.Notes != 6 || im.Converted != 5 || im.Duplicates != 1 ||
 		!reflect.DeepEqual(im.Passkeys, []string{"GitHub"}) || len(im.TooLarge) != 0 {
 		t.Errorf("import = %+v", im)
 	}
@@ -59,7 +59,8 @@ func TestImportFromBitwarden(t *testing.T) {
 	want := ItemData{V: 1, Type: TypeLogin, Name: "GitHub", Username: "budi-dev", Password: "rahasia \"kutip\" ✓",
 		URIs: []string{"https://github.com/login", "androidapp://com.github.android"}, Notes: "baris satu\nbaris dua",
 		TOTP: "otpauth://totp/GitHub:budi?secret=JBSWY3DP", Tags: []string{"Kerja Rumah"}, Favorite: true,
-		Fields: []Field{{"PIN", "2468", true}, {"Kantor", "true", false}, {"Field", "tanpa nama", false}}}
+		Fields:  []Field{{"PIN", "2468", true}, {"Kantor", "true", false}, {"Field", "tanpa nama", false}},
+		History: []OldPassword{{"lebih baru", 1748736000000}, {"lama", 1735689600000}, {"tanpa tanggal", 0}}}
 	if got := find("GitHub"); !reflect.DeepEqual(got, want) {
 		t.Errorf("login:\n got %+v\nwant %+v", got, want)
 	}
@@ -86,8 +87,12 @@ func TestImportFromBitwarden(t *testing.T) {
 
 	// The same file again adds nothing, even after tags and favourites were changed.
 	d := find("GitHub")
-	d.Tags, d.Favorite = []string{"lain"}, false
+	d.Tags, d.Favorite, d.Password = []string{"lain"}, false, "sementara"
 	gh, _ := v.Find("GitHub", false)
+	if _, err := v.Update(ctx, gh.ID, d); err != nil {
+		t.Fatal(err)
+	}
+	d.Password = want.Password // now with another history than in the file
 	if _, err := v.Update(ctx, gh.ID, d); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +247,8 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 	_, v := signedIn(t)
 	for _, d := range []ItemData{
 		{Name: "GitHub", Username: "budi", Password: "p", URIs: []string{"https://github.com"}, TOTP: "JBSWY3DP", Notes: "n", Favorite: true,
-			Tags: []string{"kerja", "penting"}, Fields: []Field{{"PIN", "1", true}, {"Peran", "admin", false}}},
+			Tags: []string{"kerja", "penting"}, Fields: []Field{{"PIN", "1", true}, {"Peran", "admin", false}},
+			History: []OldPassword{{"p2", 1748736000000}, {"p1", 1735689600123}}},
 		{Name: "Tanpa apa-apa"},
 		{Type: TypeNote, Name: "Catatan", Notes: "isi", Tags: []string{"kerja"}},
 	} {
@@ -275,6 +281,9 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 	if gh["type"] != 1.0 || gh["folderId"] != doc.Folders[0].ID || gh["favorite"] != true || gh["notes"] != "n" || login["username"] != "budi" ||
 		login["totp"] != "JBSWY3DP" || login["uris"].([]any)[0].(map[string]any)["uri"] != "https://github.com" || gh["fields"].([]any)[0].(map[string]any)["type"] != 1.0 {
 		t.Errorf("login: %v", gh)
+	}
+	if past := gh["passwordHistory"].([]any); len(past) != 2 || !reflect.DeepEqual(past[1], map[string]any{"lastUsedDate": "2025-01-01T00:00:00.123Z", "password": "p1"}) {
+		t.Errorf("history: %v", past)
 	}
 	if id := gh["id"].(string); len(id) != 36 || strings.Count(id, "-") != 4 {
 		t.Errorf("id = %s", id)

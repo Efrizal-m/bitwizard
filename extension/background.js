@@ -320,9 +320,10 @@ const methods = {
     if (andFill) await put(tabId, originOf(url), 'fillNew', { username, password });
   },
 
+  /** Replaces a password. With tabId it is the one that was typed into the page there. */
   async setPassword({ tabId, id, password }) {
     await change('setPassword', { id, password });
-    await dismiss({ tabId });
+    if (tabId !== undefined) await dismiss({ tabId });
   },
 
   addAddress: ({ id, url }) => change('addAddress', { id, url }),

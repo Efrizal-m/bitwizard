@@ -112,10 +112,15 @@ func TestPolicyLeavesNoRoomForInjectedCode(t *testing.T) {
 	if m := regexp.MustCompile(`(?i)<script(?:\s[^>]*)?>[^<]|\son\w+=|\sstyle=|<style|https?://`).FindString(index.Body.String()); m != "" {
 		t.Errorf("index.html contains %q", m)
 	}
-	// Scripts carry the policy too: a worker is governed by its own response headers.
+	// Scripts carry the policy too: a worker is governed by its own response headers. The
+	// vault's worker, and nothing else, may also reach one address of one other site.
 	for path := range h.assets {
-		if got := get(h, path).Header().Get("Content-Security-Policy"); got != csp {
-			t.Errorf("%s has a different policy: %q", path, got)
+		want := csp
+		if strings.HasSuffix(path, "/worker.js") {
+			want = strings.Replace(csp, "connect-src 'self';", "connect-src 'self' https://api.pwnedpasswords.com/range/;", 1)
+		}
+		if got := get(h, path).Header().Get("Content-Security-Policy"); got != want || strings.HasSuffix(path, "/worker.js") == (want == csp) {
+			t.Errorf("%s has an unexpected policy: %q", path, got)
 		}
 	}
 }

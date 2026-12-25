@@ -1,6 +1,7 @@
 // The account: a table of contents with the state of each part, and its shorter pages.
 import { h, busy, confirmDialog, formatDay, formatTime } from './dom.js';
 import { form, insistSame, passwordField } from './forms.js';
+import { healthState } from './health.js';
 
 /** The table of contents. Each line fills in its state once the server has answered. */
 export function accountPage(app) {
@@ -19,15 +20,19 @@ export function accountPage(app) {
     if (!status.last_at) return { text: 'Belum ada' };
     return { text: status.drive.connected ? formatTime(status.last_at) : 'Hanya di server ini', bad: !status.drive.connected };
   });
+  const twoFactor = app.call('twoFactor').then(({ enabled }) => ({ text: enabled ? 'Aktif' : 'Belum aktif' }));
+  const devices = app.call('sessions').then((list) => ({ text: `${list.length} masuk` }));
+  const health = healthState(app); // takes the longest, so the others must not wait for it
   return h('article', {},
     h('h1', { tabindex: '-1' }, 'Akun'),
     h('p', { class: 'lead' }, app.email),
     h('ul', { class: 'contents' },
-      line('2fa', 'Verifikasi dua langkah', app.call('twoFactor').then(({ enabled }) => ({ text: enabled ? 'Aktif' : 'Belum aktif' }))),
+      line('health', 'Kesehatan password', health),
+      line('2fa', 'Verifikasi dua langkah', twoFactor),
       line('backup', 'Backup', backup),
       line('import', 'Impor', 'Dari Bitwarden atau browser'),
       line('export', 'Ekspor', 'Ke file'),
-      line('devices', 'Perangkat', app.call('sessions').then((list) => ({ text: `${list.length} masuk` }))),
+      line('devices', 'Perangkat', devices),
       line('password', 'Master password', 'Ganti')),
     h('div', { class: 'actions' }, h('button', {
       type: 'button', class: 'plain', onclick: (event) => busy(event.target, null, () => app.signOut(), app.report),

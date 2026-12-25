@@ -44,10 +44,50 @@ Clipboard dibersihkan 30 detik setelah menyalin. Browser hanya mengizinkannya sa
 aktif, jadi bila kamu sedang di aplikasi lain, pembersihan dilakukan begitu kamu kembali. Riwayat
 clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari browser.
 
+## Password lama
+
+Saat password sebuah item diganti, yang lama pindah ke bagian "Password lama" di item itu. Yang disimpan
+lima terakhir, dari web vault, ekstensi, maupun CLI. Dari sana password lama bisa dilihat, disalin, atau
+dipakai lagi, misalnya kalau situsnya ternyata menolak password yang baru. "Hapus semuanya" membuangnya.
+Di CLI, hal yang sama ada di `bwz history`.
+
+Riwayat ini bagian dari item, jadi ikut terenkripsi, ikut di-backup, dan ikut dalam impor dan ekspor
+Bitwarden. Klien yang lebih lama dari fitur ini, yaitu ekstensi sebelum versi 0.5.0 dan `bwz` yang belum
+diperbarui, membuang riwayat sebuah item ketika mengubah item itu. Perbarui keduanya bersamaan dengan server.
+
+## Kesehatan password
+
+Laporannya ada di Akun, Kesehatan password. Hal yang sama tampil di bawah password setiap item yang
+bermasalah, dan di CLI lewat `bwz health`.
+
+- **Mudah ditebak.** Perkiraannya memakai cara [zxcvbn](https://github.com/dropbox/zxcvbn):
+  password diurai menjadi potongan yang biasa dipakai orang, lalu dihitung berapa tebakan yang dibutuhkan.
+  Potongannya antara lain password yang paling sering bocor, kata Indonesia dan Inggris, nama orang dan kota,
+  nama situsnya, semua username di vault, tanggal, nomor HP, dan pola keyboard. Yang bisa ditemukan dalam
+  sepuluh miliar tebakan dianggap mudah ditebak, begitu juga yang lebih pendek dari 8 karakter.
+- **PIN** (4 sampai 6 angka) dinilai lebih longgar, karena panjangnya ditentukan situsnya. Yang ditandai hanya
+  PIN yang dicoba semua orang lebih dulu, seperti 123456.
+- **Dipakai di lebih dari satu situs.** Subdomain dari situs yang sama tidak dihitung, begitu juga aplikasi
+  Android dari pembuat yang sama. Kalau dua alamat ternyata satu akun, seperti `live.com` dan `microsoft.com`,
+  gabungkan keduanya dalam satu item.
+- **Kebocoran** hanya diperiksa setelah kamu menekan tombolnya. Worker mengirim lima karakter pertama dari hash
+  SHA-1 tiap password ke [Have I Been Pwned](https://haveibeenpwned.com/Passwords), menerima ratusan sisa hash
+  yang berawalan sama, lalu mencocokkannya sendiri. Layanan itu tidak tahu password mana yang dimaksud, tetapi
+  melihat alamat IP-mu dan alamat server ini. Server BitWizard tidak ikut dalam percakapan itu. Hasilnya dilupakan
+  saat vault dikunci.
+
+Semuanya dihitung di worker. Yang sampai ke halaman hanya ID item dan jenis masalahnya. Perkiraan ini alat bantu,
+bukan jaminan: password yang tidak ditandai bisa saja lemah, terutama kalau memakai nama atau julukan yang tidak
+ada di daftar mana pun. Password acak dari Generator sepanjang 12 karakter atau lebih tidak ditandai, kecuali
+kalau isinya hanya angka.
+
+Penilaian yang sama berlaku untuk master password baru dan password ekspor.
+
 ## Perlindungan halaman
 
 - Content-Security-Policy hanya mengizinkan file dari server sendiri. Tidak ada skrip atau gaya inline,
-  tidak ada CDN, dan form tidak bisa mengirim ke mana pun.
+  tidak ada CDN, dan form tidak bisa mengirim ke mana pun. Satu-satunya alamat lain adalah
+  `api.pwnedpasswords.com/range/` untuk pemeriksaan kebocoran, dan hanya worker yang boleh menghubunginya.
 - Isi vault selalu ditampilkan sebagai teks, tidak pernah sebagai HTML. Di browser yang mendukung
   Trusted Types, aturan itu juga dipaksakan oleh browser.
 - Hanya alamat `http` dan `https` yang menjadi tautan.

@@ -18,20 +18,25 @@ import (
 
 	"github.com/Efrizal-m/bitwizard/internal/bridge"
 	"github.com/Efrizal-m/bitwizard/internal/client"
+	"github.com/Efrizal-m/bitwizard/internal/strength"
 	"github.com/Efrizal-m/bitwizard/internal/totp"
 )
 
-// core holds the signed-in vault.
+// core holds the signed-in vault. Every call has mu for as long as it runs.
 type core struct {
+	mu    sync.Mutex
 	api   *client.API
 	vault *client.Vault
 	// pending is a file that has been read and shown to the user, and not imported yet.
 	pending *client.Import
+	// master is what makes the master password easy to guess, if anything does. The
+	// password itself is gone once the vault is open.
+	master strength.Reason
 }
 
-// checkPassword refuses passwords that are easy to guess.
-func checkPassword(password string) error {
-	if err := client.CheckMasterPassword(password); err != nil {
+// checkPassword refuses passwords that are easy to guess for the account's owner.
+func checkPassword(password, email string) error {
+	if err := client.CheckMasterPassword(password, email); err != nil {
 		return &bridge.Error{Code: "weak_password", Err: err}
 	}
 	return nil
@@ -149,7 +154,7 @@ func (c *core) export(ctx context.Context, password, filePassword string) (*expo
 	var out *client.Export
 	var err error
 	if filePassword != "" {
-		if err := checkPassword(filePassword); err != nil {
+		if err := checkPassword(filePassword, c.vault.State.Email); err != nil {
 			return nil, err
 		}
 		out, err = c.vault.Export(filePassword)
@@ -179,7 +184,7 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		c.vault = v
 		return map[string]string{"email": v.State.Email}, nil
 	case "setup":
-		if err := checkPassword(a.Password); err != nil {
+		if err := checkPassword(a.Password, a.Email); err != nil {
 			return nil, err
 		}
 		return nil, client.Setup(ctx, c.api, a.Email, a.Password, a.Token)
@@ -201,6 +206,7 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, err
 		}
 		c.vault = v
+		c.judgeMaster(a.Password)
 		return nil, c.sync(ctx)
 	case "generate":
 		if a.Options == nil {
@@ -221,6 +227,7 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		if err := v.Unlock(a.Password); err != nil {
 			return nil, err
 		}
+		c.judgeMaster(a.Password)
 		return nil, c.sync(ctx)
 	case "logout":
 		return nil, v.Logout(ctx)
@@ -236,10 +243,18 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, err
 		}
 		return totp.Now(e.TOTP, time.Now())
+	case "health":
+		return c.health()
+	case "checkLeaks":
+		return c.checkLeaks(ctx)
 	case "add":
 		return v.Add(ctx, a.Item)
 	case "update":
 		return v.Update(ctx, a.ID, a.Item)
+	case "setPassword":
+		return v.Change(ctx, a.ID, func(d *client.ItemData) { d.Password = a.Password })
+	case "forgetHistory":
+		return v.ForgetHistory(ctx, a.ID)
 	case "trash":
 		return nil, v.Trash(ctx, a.ID)
 	case "restore":
@@ -253,10 +268,14 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 	case "revokeAll":
 		return nil, c.api.RevokeAllSessions(ctx)
 	case "changePassword":
-		if err := checkPassword(a.Next); err != nil {
+		if err := checkPassword(a.Next, v.State.Email); err != nil {
 			return nil, err
 		}
-		return nil, v.ChangePassword(ctx, a.Password, a.Next)
+		if err := v.ChangePassword(ctx, a.Password, a.Next); err != nil {
+			return nil, err
+		}
+		c.judgeMaster(a.Next)
+		return nil, nil
 	case "twoFactor":
 		return c.api.TwoFactor(ctx)
 	case "newTwoFactorSecret":
@@ -303,6 +322,40 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 	return nil, fmt.Errorf("unknown method %q", method)
 }
 
+// report is the health of the vault's passwords, and of the one that opens it.
+type report struct {
+	*client.Health
+	Master strength.Reason `json:"master"`
+}
+
+func (c *core) health() (*report, error) {
+	h, err := c.vault.Health()
+	return &report{Health: h, Master: c.master}, err
+}
+
+// judgeMaster notes how good the password is that has just opened the vault.
+func (c *core) judgeMaster(password string) {
+	c.master = strength.Weakness(password, strength.Personals(c.vault.State.Email))
+}
+
+// checkLeaks compares a few more passwords with those that were leaked. The page asks
+// again until there are none left. The vault stays usable while the answers are awaited.
+func (c *core) checkLeaks(ctx context.Context) (*report, error) {
+	v := c.vault
+	check, err := v.StartLeakCheck(8)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Unlock()
+	err = check.Fetch(ctx)
+	c.mu.Lock()
+	v.Learn(check)
+	if err != nil {
+		return nil, err
+	}
+	return c.health()
+}
+
 func (c *core) sync(ctx context.Context) error {
 	_, err := c.vault.Sync(ctx)
 	return err
@@ -310,5 +363,5 @@ func (c *core) sync(ctx context.Context) error {
 
 func main() {
 	c := &core{api: client.NewBrowserAPI()}
-	bridge.Serve(new(sync.Mutex), c.call)
+	bridge.Serve(&c.mu, c.call)
 }

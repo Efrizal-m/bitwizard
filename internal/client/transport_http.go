@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -66,4 +67,28 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 		return nil
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<30)).Decode(out)
+}
+
+// getText fetches a text from another server.
+func getText(ctx context.Context, limit time.Duration, url string, headers map[string]string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "bwz")
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.New("status " + resp.Status)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return string(raw), err
 }

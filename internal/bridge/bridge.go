@@ -25,6 +25,7 @@ const (
 	codeWrongPassword = "wrong_password"
 	codeUnreachable   = "unreachable"
 	codeTOTPSecret    = "totp_secret"
+	codeLeakService   = "leak_service"
 	codeInvalid       = "invalid"
 )
 
@@ -70,6 +71,8 @@ func classify(err error) *failure {
 		f.Code = api.CodeNotFound
 	case errors.Is(err, totp.ErrKey):
 		f.Code = codeTOTPSecret
+	case errors.Is(err, client.ErrLeakService):
+		f.Code = codeLeakService
 	case client.IsUnreachable(err):
 		f.Code = codeUnreachable
 	}

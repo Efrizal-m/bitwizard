@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -85,6 +86,25 @@ func Origin(pageURL string) string {
 func Private(raw string) bool {
 	a, ok := parse(raw)
 	return ok && a.domain == ""
+}
+
+// Owner names the site that an address belongs to: the part of the host that has one
+// owner, or all of it for an IP address and the like. It is "" if there is no host.
+//
+// This is for grouping what is stored, and too generous for deciding where a password may
+// go: it also takes the name of an Android app, which starts with its maker's domain
+// backwards, at its word.
+func Owner(raw string) string {
+	if name, ok := strings.CutPrefix(strings.TrimSpace(raw), "androidapp://"); ok {
+		labels := strings.Split(strings.TrimRight(name, "/"), ".")
+		slices.Reverse(labels)
+		raw = strings.Join(labels, ".")
+	}
+	a, ok := parse(raw)
+	if ok && a.domain != "" {
+		return a.domain
+	}
+	return a.host
 }
 
 func parse(raw string) (address, bool) {

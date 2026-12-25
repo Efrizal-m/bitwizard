@@ -90,6 +90,10 @@ step "edit on the phone, read on the laptop"
 printf '%s\n' "$SECRET" | bwz phone edit "Smoke Login" --password-stdin
 [ "$(bwz laptop get "Smoke Login" --field password)" = "$SECRET" ] || fail "laptop did not receive the phone's edit"
 
+step "the password that was replaced is still known"
+[ "$(bwz laptop history "Smoke Login" --show | awk 'NR == 2 { print $NF }')" = "$generated" ] || fail "it is not in the history"
+bwz laptop health | grep "Passwords checked: 1. Nothing is wrong" || fail "unexpected report about the passwords"
+
 step "trash and restore"
 bwz laptop rm "Smoke Login"
 bwz phone list --trash | grep -q "Smoke Login" || fail "trashed item missing from the phone's trash"

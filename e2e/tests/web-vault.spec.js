@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
+import { join } from 'node:path';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, formerPasswords, leakService, totp, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
   await visit(page, server);
@@ -80,19 +81,20 @@ test('shares one vault with the command-line client', async ({ page, server }) =
 
 test('shows the two-factor code of an account, and says so if its secret is wrong', async ({ page, server, context, browserName }) => {
   const key = 'JBSWY3DPEHPK3PXP';
-  const current = () => [totp(key), totp(key, -1)];
+  // The code may change after it was shown, so what it can be is worked out last.
+  const expectCurrent = (shown) => expect([totp(key), totp(key, -1)]).toContain(shown);
   await createAccount(page, server);
   await server.cli('login', '--server', server.url, '--email', email);
   await server.cli('add', '--name', 'GitHub', '--username', 'budi', '--totp', key);
   await server.cli('add', '--name', 'Bank', '--username', 'budi', '--totp', `otpauth://totp/Bank?secret=${key}&digits=8`);
-  expect(current()).toContain(await server.cli('get', 'GitHub', '--field', 'code'));
+  expectCurrent(await server.cli('get', 'GitHub', '--field', 'code'));
   await page.getByRole('button', { name: 'Sinkronkan' }).click();
   await openItem(page, 'Bank');
   await expect(page.locator('.live .code')).toHaveText(/^\d{8}$/);
   await openItem(page, 'GitHub');
   const code = page.locator('.live .code');
   await expect(code).toHaveText(/^\d{3} \d{3}$/);
-  expect(current()).toContain((await code.innerText()).replace(' ', ''));
+  expectCurrent((await code.innerText()).replace(' ', ''));
   if (browserName === 'chromium') await context.grantPermissions(['clipboard-write'], { origin: server.url });
   await page.getByRole('button', { name: 'Salin kode verifikasi' }).click();
   await page.getByText('Kode verifikasi tersalin.').click(); // which takes the message away
@@ -151,6 +153,201 @@ test('a change made on another device is never overwritten silently', async ({ p
   expect(await revealed(page)).toBe('tetap-laptop');
   expect(complaints).toEqual([]);
   await otherContext.close();
+});
+
+test('keeps former passwords until they are wanted again, or not any more', async ({ page, server }) => {
+  await createAccount(page, server);
+  await addLogin(page, { name: 'Email', password: 'sandi-1' });
+  await expect(page.locator('.past')).toHaveCount(0);
+  for (const next of ['sandi-2', 'sandi-3']) {
+    await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+    await page.getByLabel('Password', { exact: true }).fill(next);
+    await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+    await expect(page.getByRole('heading', { name: 'Email' })).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Jadikan favorit' }).click();
+  await expect(page.getByRole('button', { name: 'Hapus dari favorit' })).toBeVisible();
+  expect(await formerPasswords(page)).toEqual(['sandi-2', 'sandi-1']);
+
+  await page.locator('.past li').last().getByRole('button', { name: 'Pakai lagi' }).click();
+  await expect(page.getByText('Password lama dipakai lagi.')).toBeVisible();
+  expect(await revealed(page)).toBe('sandi-1');
+  await page.getByRole('button', { name: 'Sembunyikan password', exact: true }).click();
+  expect(await formerPasswords(page)).toEqual(['sandi-3', 'sandi-2']);
+
+  // The command line shows the same, and can do the same.
+  await server.cli('login', '--server', server.url, '--email', email);
+  expect(await server.cli('history', 'Email')).not.toContain('sandi');
+  expect(await server.cli('history', 'Email', '--show')).toMatch(/1 .* sandi-3\n2 .* sandi-2$/);
+  expect(await server.cli('history', 'Email', '--use', '2')).toContain('has its former password again');
+  expect(await server.cli('get', 'Email', '--field', 'password')).toBe('sandi-2');
+  expect(JSON.parse(await server.cli('history', 'Email', '--json')).map((old) => old.password)).toEqual(['sandi-1', 'sandi-3']);
+  await page.getByRole('button', { name: 'Hapus dari favorit' }).click(); // from an old copy, so it is refused
+  await expect(page.getByText('sudah diubah di perangkat lain')).toBeVisible();
+
+  // An item in the trash can be read, and not changed.
+  await openItem(page, 'Email');
+  await page.reload();
+  await unlock(page);
+  await page.getByRole('button', { name: 'Buang ke sampah' }).click();
+  await toList(page);
+  await page.getByRole('button', { name: 'Sampah' }).click();
+  await page.getByRole('link', { name: 'Email' }).click();
+  expect(await formerPasswords(page)).toEqual(['sandi-1', 'sandi-3']);
+  await expect(page.locator('.past').getByRole('button', { name: 'Pakai lagi' })).toHaveCount(0);
+  await expect(page.locator('.past').getByRole('button', { name: 'Hapus' })).toHaveCount(0);
+  await expect(page.locator('.remarks')).toBeHidden(); // a login that is not used any more needs no better password
+  await page.getByRole('button', { name: 'Pulihkan' }).click();
+  await expect(page.locator('.remarks')).toBeVisible();
+
+  await page.locator('.past summary').click();
+  await page.getByRole('button', { name: 'Hapus semuanya' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click();
+  await expect(page.locator('.past li')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Hapus semuanya' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Hapus password lama' }).click();
+  await expect(page.getByText('Password lama Email sudah dihapus.')).toBeVisible();
+  await expect(page.locator('.past')).toHaveCount(0);
+  expect(await revealed(page)).toBe('sandi-2');
+  await server.cli('sync');
+  expect(await server.cli('history', 'Email')).toBe('Email has no former passwords.');
+});
+
+test('finds passwords that are weak, reused or leaked', async ({ page, server }) => {
+  const service = await leakService(page, { password1: 2413945, 'sudah-lama-diganti': 5 });
+  await createAccount(page, server);
+  const line = page.getByRole('region', { name: 'Isi' }).getByRole('link', { name: 'Kesehatan password' });
+  const toAccount = () => page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Akun' }).click();
+  await toAccount();
+  await expect(line).toContainText('Belum ada password');
+  const shared = 'vT7q-Lm2xRb!9';
+  await addLogin(page, { name: 'Bagus', password: 'gelas-langit-sepeda-kopi', site: 'bagus.example' });
+  await expect(page.locator('.remarks')).toBeHidden();
+  await addLogin(page, { name: 'Kompas', username: 'budi', password: 'kompas2024', site: 'kompas.id' });
+  await expect(page.locator('.remarks')).toHaveText('Mudah ditebak. Dibuat dari nama situs atau username.');
+  await addLogin(page, { name: 'Toko A', password: shared, site: 'toko-a.example' });
+  await addLogin(page, { name: 'Toko B', password: shared, site: 'toko-b.example' });
+  await expect(page.locator('.remarks')).toHaveText('Dipakai juga di Toko A.');
+  await page.locator('.remarks').getByRole('link', { name: 'Toko A' }).click();
+  await expect(page.locator('.remarks')).toHaveText('Dipakai juga di Toko B.');
+  await addLogin(page, { name: 'Umum', password: 'password1' });
+  await toAccount();
+  await expect(line).toContainText('4 perlu diganti');
+  await line.click();
+
+  const leaf = page.getByRole('region', { name: 'Isi' });
+  await expect(leaf.getByText('4 dari 5 password sebaiknya diganti.')).toBeVisible();
+  await expect(leaf.getByRole('listitem').filter({ hasText: 'Kompas' })).toContainText('Dibuat dari nama situs atau username');
+  await expect(leaf.locator('.shared').getByRole('link')).toHaveText(['Toko A', 'Toko B']);
+  await expect(leaf.getByText('Bagus')).toHaveCount(0);
+
+  // Nothing leaves before the user wants it, and then only the start of a hash.
+  expect(service.asked).toEqual([]);
+  service.down = true;
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(leaf.getByRole('alert')).toHaveText('haveibeenpwned.com tidak bisa dihubungi. Periksa koneksi internet, lalu coba lagi.');
+  service.down = false;
+  service.asked.length = 0;
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).press('Enter');
+  await expect(leaf.getByRole('listitem').filter({ hasText: 'Ditemukan 2.413.945 kali' })).toContainText('Umum');
+  await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toHaveCount(0);
+  await expect(leaf.getByRole('heading', { name: 'Kebocoran' })).toBeFocused(); // the button is gone, but not the place
+  expect(service.asked).toHaveLength(4); // two of the five are the same
+  for (const { url, headers } of service.asked) {
+    expect(url).toMatch(/^https:\/\/api\.pwnedpasswords\.com\/range\/[0-9A-F]{5}$/);
+    expect(headers).toMatchObject({ 'add-padding': 'true' });
+    for (const name of ['cookie', 'authorization', 'referer']) expect(headers).not.toHaveProperty(name);
+  }
+
+  // A changed password has not been compared yet.
+  await leaf.getByRole('link', { name: 'Umum' }).last().click();
+  await expect(page.locator('.remarks')).toContainText('Termasuk password yang paling sering dipakai orang.');
+  await expect(page.locator('.remarks')).toContainText('Pernah bocor. Ditemukan 2.413.945 kali.');
+  await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+  await page.getByLabel('Password', { exact: true }).fill('x-Kp4!wRz8@tq');
+  await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+  await expect(page.locator('.past')).toBeVisible();
+  await expect(page.locator('.remarks')).toBeHidden();
+  await openAccount(page, 'Kesehatan password');
+  await expect(leaf.getByText('3 dari 5 password sebaiknya diganti.')).toBeVisible();
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(leaf.getByText('Tidak ada password-mu yang ditemukan di daftar kebocoran.')).toBeVisible();
+  expect(service.asked).toHaveLength(5);
+
+  // Locking forgets the answers.
+  await page.getByRole('button', { name: 'Kunci', exact: true }).click();
+  await unlock(page);
+  await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+});
+
+test('stays usable while leaked passwords are looked up, and stops when nobody is watching', async ({ page, server }) => {
+  const service = await leakService(page, {});
+  await createAccount(page, server);
+  await openAccount(page, 'Impor');
+  const rows = Array.from({ length: 30 }, (_, i) => `Situs ${i},https://situs-${i}.example,budi,k7-Lm${i}xRb!9qT,`);
+  await page.getByLabel('File').setInputFiles({ name: 'sandi.csv', mimeType: 'text/csv', buffer: Buffer.from(['name,url,username,password,note', ...rows, ''].join('\n')) });
+  await page.getByRole('button', { name: 'Impor 30 item' }).click();
+  await page.getByRole('link', { name: 'Periksa kesehatan password' }).click();
+  await expect(page.getByText('Tidak ada masalah di 30 password yang tersimpan.')).toBeVisible();
+
+  let answer;
+  service.wait = new Promise((resolve) => { answer = resolve; });
+  await page.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(page.getByText('Memeriksa 0 dari 30 password')).toBeVisible();
+  await expect.poll(() => service.asked.length).toBe(8);
+  await openItem(page, 'Situs 7'); // although no answer has come yet
+  expect(await revealed(page)).toBe('k7-Lm7xRb!9qT');
+  answer();
+  await openAccount(page, 'Kesehatan password');
+  await expect(page.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+  expect(service.asked).toHaveLength(8);
+
+  await page.getByRole('button', { name: 'Periksa kebocoran' }).click(); // goes on with the rest
+  await expect(page.getByText('Tidak ada password-mu yang ditemukan di daftar kebocoran.')).toBeVisible();
+  expect(new Set(service.asked.map(({ url }) => url)).size).toBe(service.asked.length);
+});
+
+test('speaks up about a master password from before it was checked like this', async ({ page, server }) => {
+  // The version of milestone 4 has made this backup. It accepted the password.
+  server.password = 'jakarta 2024';
+  await server.cli('recover', join(import.meta.dirname, 'files', 'm4-backup.bitwizard'), '--server', server.url, '--setup-token-file', join(server.data, 'setup-token'));
+  await server.cli('login', '--server', server.url, '--email', email);
+  expect(await server.cli('health')).toContain('Your master password is easy to guess: made from common words or patterns.');
+
+  await signIn(page, server, server.password);
+  await openItem(page, 'Dari versi lama');
+  expect(await revealed(page)).toBe('sandi-lama');
+  await openAccount(page, 'Kesehatan password');
+  const warning = page.getByRole('heading', { name: 'Master password-mu mudah ditebak' });
+  await expect(warning).toBeVisible();
+  await page.getByRole('link', { name: 'Ganti master password' }).click();
+  const change = async (next) => {
+    await page.getByLabel('Sekarang').fill(server.password);
+    await page.getByLabel('Yang baru').fill(next);
+    await page.getByLabel('Ulangi').fill(next);
+    await page.getByRole('button', { name: 'Ganti master password' }).click();
+  };
+  await change('Bandung#2025!');
+  await expect(page.getByRole('alert')).toContainText('mudah ditebak');
+  await change(master);
+  await expect(page.getByText('Master password sudah diganti.')).toBeVisible();
+  await openAccount(page, 'Kesehatan password');
+  await expect(page.getByText('1 dari 1 password sebaiknya diganti.')).toBeVisible(); // the one in the vault
+  await expect(warning).toHaveCount(0);
+});
+
+test('only the worker can reach the service for leaked passwords, and nothing else', async ({ server, context }) => {
+  const page = await context.newPage(); // not watched, because the browser complains about what it blocks
+  await page.route('https://*.pwnedpasswords.com/**', (route) => route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, body: 'ada' }));
+  await visit(page, server);
+  await expect(page.getByLabel('Token setup')).toBeVisible();
+  const ask = (url) => fetch(url).then((answer) => answer.text(), () => 'tidak bisa');
+  const range = 'https://api.pwnedpasswords.com/range/00000';
+  expect(await page.evaluate(ask, range)).toBe('tidak bisa');
+  const [worker] = page.workers();
+  expect(await worker.evaluate(ask, range)).toBe('ada');
+  expect(await worker.evaluate(ask, 'https://api.pwnedpasswords.com/lain')).toBe('tidak bisa');
+  expect(await worker.evaluate(ask, 'https://www.pwnedpasswords.com/range/00000')).toBe('tidak bisa');
 });
 
 test('locks itself after fifteen idle minutes', async ({ page, server }) => {
@@ -216,6 +413,11 @@ test('nothing readable leaves the browser or reaches the server', async ({ page,
   await addLogin(page, canary);
   await page.getByRole('button', { name: 'Jadikan favorit' }).click();
   await expect(page.getByRole('button', { name: 'Hapus dari favorit' })).toBeVisible();
+  await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+  const second = 'canary-sandi-88'; // the first one is a former password now
+  await page.getByLabel('Password', { exact: true }).fill(second);
+  await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+  await expect(page.locator('.past')).toBeVisible();
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await unlock(page);
   await expect(page.getByRole('heading', { name: canary.name })).toBeVisible();
@@ -234,7 +436,7 @@ test('nothing readable leaves the browser or reaches the server', async ({ page,
   expect(traffic).toContain(email); // proves that both places were really searched
   expect(stored).toContain(email);
   expect(stored).toContain('"format":"bitwizard-backup"');
-  for (const secret of [master, encodeURIComponent(master), imported, ...Object.values(canary)]) {
+  for (const secret of [master, encodeURIComponent(master), second, imported, ...Object.values(canary)]) {
     expect(traffic).not.toContain(secret);
     expect(stored).not.toContain(secret);
   }

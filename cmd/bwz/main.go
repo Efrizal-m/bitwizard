@@ -46,8 +46,13 @@ Vault
   add        add an item                   --name NAME [--username U] [--uri URL]... [--tag T]...
                                            [--generate | --password-stdin] [--notes TEXT] [--note]
   edit       change an item                REF [same flags as add] [--favorite=true|false]
+  history    show an item's former         REF [--show] [--json]
+             passwords, use one again,     REF --use N
+             or forget them                REF --forget
   rm         move an item to the trash     REF [--purge]
   restore    take an item out of the trash REF
+  health     find weak, reused or leaked   [--leaks] [--json]
+             passwords
   sync       fetch changes from the server
   generate   print a random password       [--length N] [--no-symbols] [--no-digits]
                                            [--words N] for a passphrase instead
@@ -89,7 +94,7 @@ func run(args []string) error {
 	commands := map[string]func(context.Context, []string) error{
 		"setup": cmdSetup, "login": cmdLogin, "logout": cmdLogout, "passwd": cmdPasswd,
 		"sessions": cmdSessions, "audit": cmdAudit, "status": cmdStatus, "list": cmdList,
-		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "rm": cmdRemove, "restore": cmdRestore,
+		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "health": cmdHealth, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
 		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
 	}
@@ -191,7 +196,7 @@ func masterPassword() (string, error) {
 	return pw, nil
 }
 
-func newMasterPassword(envVar string) (string, error) {
+func newMasterPassword(envVar, email string) (string, error) {
 	pw := os.Getenv(envVar)
 	if pw == "" {
 		first, err := readSecret("New master password: ")
@@ -207,7 +212,7 @@ func newMasterPassword(envVar string) (string, error) {
 		}
 		pw = first
 	}
-	return pw, client.CheckMasterPassword(pw)
+	return pw, client.CheckMasterPassword(pw, email)
 }
 
 // session is an unlocked vault plus where its state lives on disk.
@@ -268,6 +273,9 @@ func open(ctx context.Context, needServer bool) (*session, error) {
 	}
 }
 
+// masked stands in for a secret.
+const masked = "********"
+
 func when(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02 15:04") }
 
 func printJSON(v any) error {
@@ -299,7 +307,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	pw, err := newMasterPassword("BWZ_PASSWORD")
+	pw, err := newMasterPassword("BWZ_PASSWORD", *email)
 	if err != nil {
 		return err
 	}
@@ -394,7 +402,7 @@ func cmdPasswd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	next, err := newMasterPassword("BWZ_NEW_PASSWORD")
+	next, err := newMasterPassword("BWZ_NEW_PASSWORD", s.v.State.Email)
 	if err != nil {
 		return err
 	}
@@ -613,7 +621,7 @@ func cmdGet(ctx context.Context, args []string) error {
 		if secret == "" || *show {
 			return secret
 		}
-		return "******** (use --show or --field)"
+		return masked + " (use --show or --field)"
 	}
 	code := ""
 	if now, err := totp.Now(e.TOTP, time.Now()); err == nil {
@@ -639,6 +647,9 @@ func cmdGet(ctx context.Context, args []string) error {
 		fmt.Fprintf(w, "%s:\t%s\n", f.Name, v)
 	}
 	fmt.Fprintf(w, "Changed:\t%s\n", when(e.UpdatedAt))
+	if n := len(e.History); n > 0 {
+		fmt.Fprintf(w, "Former passwords:\t%d (see bwz history)\n", n)
+	}
 	if e.DeletedAt != nil {
 		fmt.Fprintf(w, "In trash since:\t%s\n", when(*e.DeletedAt))
 	}
@@ -801,6 +812,70 @@ func cmdEdit(ctx context.Context, args []string) error {
 		fmt.Println(updated.Password)
 	}
 	return nil
+}
+
+func cmdHistory(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	show := fs.Bool("show", false, "show the passwords instead of masking them")
+	asJSON := fs.Bool("json", false, "print the former passwords as JSON, readable")
+	use := fs.Int("use", 0, "make former password number `N` the current one again")
+	forget := fs.Bool("forget", false, "remove all former passwords of this item")
+	ref, err := parse(fs, args, true)
+	if err != nil {
+		return err
+	}
+	if isSet(fs, "use") && *forget {
+		return errors.New("--use and --forget exclude each other")
+	}
+	changes := isSet(fs, "use") || *forget
+	s, err := open(ctx, changes)
+	if err != nil {
+		return err
+	}
+	e, err := s.v.Find(ref, !changes)
+	if err != nil {
+		return err
+	}
+	if changes {
+		done := "Removed the former passwords of %s.\n"
+		if *forget {
+			_, err = s.v.ForgetHistory(ctx, e.ID)
+		} else {
+			if *use < 1 || *use > len(e.History) {
+				return fmt.Errorf("%s has %d former passwords; there is no number %d", e.Name, len(e.History), *use)
+			}
+			done = "%s has its former password again. The one it replaces is number 1 in the history now.\n"
+			old := e.History[*use-1].Password
+			_, err = s.v.Change(ctx, e.ID, func(d *client.ItemData) { d.Password = old })
+		}
+		if saveErr := s.save(); err == nil {
+			err = saveErr
+		}
+		if err == nil {
+			fmt.Printf(done, e.Name)
+		}
+		return err
+	}
+	if *asJSON {
+		return printJSON(append([]client.OldPassword{}, e.History...)) // an empty list rather than null
+	}
+	if len(e.History) == 0 {
+		fmt.Printf("%s has no former passwords.\n", e.Name)
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NUMBER\tREPLACED\tPASSWORD")
+	for i, old := range e.History {
+		password, replaced := masked, "unknown"
+		if *show {
+			password = old.Password
+		}
+		if old.ReplacedAt != 0 {
+			replaced = when(old.ReplacedAt)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\n", i+1, replaced, password)
+	}
+	return w.Flush()
 }
 
 func cmdRemove(ctx context.Context, args []string) error {

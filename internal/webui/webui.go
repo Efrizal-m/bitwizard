@@ -34,6 +34,11 @@ const policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 	"require-trusted-types-for 'script'; trusted-types bitwizard"
 
+// workerPolicy is for the worker, which goes by the headers of its own script. On top of
+// what the page may do, it can compare passwords with the leaked ones that Have I Been
+// Pwned knows. It only does so when the user asks for it.
+var workerPolicy = strings.Replace(policy, "connect-src 'self'", "connect-src 'self' https://api.pwnedpasswords.com/range/", 1)
+
 const permissions = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=(self)"
 
 // assetsPlaceholder in index.html stands for the versioned asset directory.
@@ -152,6 +157,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", a.contentType)
 	hdr.Set("Content-Security-Policy", policy)
+	if path.Base(r.URL.Path) == "worker.js" {
+		hdr.Set("Content-Security-Policy", workerPolicy)
+	}
 	hdr.Set("Permissions-Policy", permissions)
 	hdr.Set("Cache-Control", cache)
 	hdr.Set("Vary", "Accept-Encoding")

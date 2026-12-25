@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
@@ -55,6 +57,8 @@ type ItemData struct {
 	Fields   []Field  `json:"fields,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
 	Favorite bool     `json:"favorite,omitempty"`
+	// History holds the former passwords, the latest first. Change keeps it.
+	History []OldPassword `json:"history,omitempty"`
 }
 
 // Entry is a decrypted item together with the metadata the server keeps for it.
@@ -100,6 +104,10 @@ type Vault struct {
 	// fresh holds the keys derived when the vault was opened, until the next sync has
 	// told whether the server needs the one for backups.
 	fresh *vaultcrypto.MasterKeys
+	// report is what health has found, until something changes. leaks holds the answers of
+	// the leak service since the vault was opened.
+	report *Health
+	leaks  map[digest]int
 }
 
 // Login authenticates and returns an unlocked vault with an empty local cache. If the
@@ -203,7 +211,7 @@ func (v *Vault) Unlocked() bool { return v.key != nil }
 // Lock forgets the keys.
 func (v *Vault) Lock() {
 	vaultcrypto.Zero(v.key)
-	v.key = nil
+	v.key, v.report, v.leaks = nil, nil, nil
 	v.forgetFresh()
 }
 
@@ -289,7 +297,7 @@ func (p *Pull) fetch(ctx context.Context, since int64) (*api.SyncResponse, error
 // Apply takes the changes over and reports how many items changed.
 func (v *Vault) Apply(c *Changes) int {
 	if c.rebuild {
-		v.State.Items = map[string]api.Item{}
+		v.State.Items, v.report = map[string]api.Item{}, nil
 	}
 	for _, it := range c.res.Items {
 		v.merge(it)
@@ -302,6 +310,7 @@ func (v *Vault) Apply(c *Changes) int {
 }
 
 func (v *Vault) merge(it api.Item) {
+	v.report = nil
 	if it.Purged {
 		delete(v.State.Items, it.ID)
 		return
@@ -313,25 +322,34 @@ func (v *Vault) merge(it api.Item) {
 }
 
 func (v *Vault) decrypt(it api.Item) (*Entry, error) {
+	e, doc, err := v.open(it)
+	vaultcrypto.Zero(doc)
+	return e, err
+}
+
+// open decrypts an item and also returns the document that it was read from.
+func (v *Vault) open(it api.Item) (*Entry, []byte, error) {
 	if v.key == nil {
-		return nil, ErrLocked
+		return nil, nil, ErrLocked
 	}
 	doc, err := vaultcrypto.Open(v.key, it.Blob, vaultcrypto.ItemAAD(v.State.UserID, it.ID))
 	if err != nil {
-		return nil, fmt.Errorf("item %s cannot be decrypted (its ciphertext does not belong to this item or was modified): %w", it.ID, err)
+		return nil, nil, fmt.Errorf("item %s cannot be decrypted (its ciphertext does not belong to this item or was modified): %w", it.ID, err)
 	}
-	defer vaultcrypto.Zero(doc)
 	var d ItemData
 	if err := json.Unmarshal(doc, &d); err != nil {
-		return nil, fmt.Errorf("item %s holds a malformed document", it.ID)
+		return nil, doc, fmt.Errorf("item %s holds a malformed document", it.ID)
 	}
 	if d.V != dataVersion {
-		return nil, fmt.Errorf("item %s uses document version %d, which this client does not understand", it.ID, d.V)
+		return nil, doc, fmt.Errorf("item %s uses document version %d, which this client does not understand", it.ID, d.V)
 	}
-	return &Entry{ID: it.ID, Rev: it.Rev, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt, ItemData: d}, nil
+	return &Entry{ID: it.ID, Rev: it.Rev, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt, ItemData: d}, doc, nil
 }
 
-func (v *Vault) encrypt(id string, d ItemData) ([]byte, error) {
+var errTooLarge = fmt.Errorf("item is too large (the limit is %d bytes)", maxDocSize)
+
+// encrypt seals an item. unknown is what unknownParts found in it before.
+func (v *Vault) encrypt(id string, d ItemData, unknown map[string]json.RawMessage) ([]byte, error) {
 	if v.key == nil {
 		return nil, ErrLocked
 	}
@@ -350,8 +368,16 @@ func (v *Vault) encrypt(id string, d ItemData) ([]byte, error) {
 		return nil, err
 	}
 	defer vaultcrypto.Zero(doc)
+	if len(unknown) > 0 {
+		parts := maps.Clone(unknown)
+		json.Unmarshal(doc, &parts)
+		if doc, err = json.Marshal(parts); err != nil {
+			return nil, err
+		}
+		defer vaultcrypto.Zero(doc)
+	}
 	if len(doc) > maxDocSize {
-		return nil, fmt.Errorf("item is too large (%d bytes, limit %d)", len(doc), maxDocSize)
+		return nil, errTooLarge
 	}
 	return vaultcrypto.Seal(v.key, vaultcrypto.PadJSON(doc), vaultcrypto.ItemAAD(v.State.UserID, id))
 }
@@ -415,7 +441,7 @@ func (v *Vault) Find(ref string, includeTrash bool) (*Entry, error) {
 // Add encrypts a new item and stores it on the server.
 func (v *Vault) Add(ctx context.Context, d ItemData) (*Entry, error) {
 	id := vaultcrypto.NewID()
-	blob, err := v.encrypt(id, d)
+	blob, err := v.encrypt(id, d, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -426,14 +452,48 @@ func (v *Vault) Add(ctx context.Context, d ItemData) (*Entry, error) {
 	return v.stored(it, id, blob)
 }
 
-// Update replaces an item's contents. If another device changed the item first, the
-// server refuses, the local copy is refreshed, and ErrConflict is returned.
+// Update replaces an item's contents, except for its history: see Change.
 func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, error) {
+	return v.Change(ctx, id, func(stored *ItemData) { *stored = d })
+}
+
+// Change updates an item starting from what is stored. A password that is replaced goes
+// into the item's history, whatever change does to that.
+//
+// If another device changed the item first, the server refuses, the local copy is
+// refreshed, and ErrConflict is returned.
+func (v *Vault) Change(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
+	return v.rewrite(ctx, id, func(d *ItemData) {
+		past := append([]OldPassword{{Password: d.Password, ReplacedAt: time.Now().UnixMilli()}}, d.History...)
+		change(d)
+		d.History = trimHistory(past, d.Password)
+	})
+}
+
+// ForgetHistory removes an item's former passwords.
+func (v *Vault) ForgetHistory(ctx context.Context, id string) (*Entry, error) {
+	return v.rewrite(ctx, id, func(d *ItemData) { d.History = nil })
+}
+
+func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
 	cur, ok := v.State.Items[id]
 	if !ok {
 		return nil, ErrNotFound
 	}
-	blob, err := v.encrypt(id, d)
+	e, doc, err := v.open(cur)
+	defer vaultcrypto.Zero(doc)
+	if err != nil {
+		return nil, err
+	}
+	unknown := unknownParts(doc)
+	d := e.ItemData
+	change(&d)
+	blob, err := v.encrypt(id, d, unknown)
+	for errors.Is(err, errTooLarge) && len(d.History) > 0 {
+		// What an item used to contain must not keep it from being changed.
+		d.History = d.History[:len(d.History)-1]
+		blob, err = v.encrypt(id, d, unknown)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -443,21 +503,6 @@ func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, erro
 		return nil, err
 	}
 	return v.stored(it, id, blob)
-}
-
-// Change updates an item starting from what is stored, for a caller that is only
-// interested in a part of it.
-func (v *Vault) Change(ctx context.Context, id string, change func(*ItemData)) (*Entry, error) {
-	cur, ok := v.State.Items[id]
-	if !ok {
-		return nil, ErrNotFound
-	}
-	e, err := v.decrypt(cur)
-	if err != nil {
-		return nil, err
-	}
-	change(&e.ItemData)
-	return v.Update(ctx, id, e.ItemData)
 }
 
 // stored records the server's metadata for a blob this client just wrote. The

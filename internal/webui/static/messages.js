@@ -8,7 +8,7 @@ const texts = {
   unauthorized: 'Sesi di perangkat ini sudah berakhir. Masuk lagi untuk melanjutkan.',
   wrong_password: 'Master password salah.',
   mismatch: 'Kedua isian password tidak sama.',
-  weak_password: 'Password minimal 12 karakter dan tidak boleh hanya mengulang karakter yang sama. Passphrase berisi beberapa kata acak lebih aman dan lebih mudah diingat.',
+  weak_password: 'Password ini terlalu pendek atau mudah ditebak. Pakai minimal 12 karakter. Passphrase berisi beberapa kata acak lebih aman dan lebih mudah diingat.',
   unreachable: 'Server tidak bisa dihubungi. Periksa koneksi, VPN, atau terowongan SSH, lalu coba lagi.',
   conflict: 'Item ini sudah diubah di perangkat lain, jadi perubahanmu belum disimpan. Versi terbarunya sudah dimuat di daftar.',
   trashed: 'Item ini ada di sampah. Pulihkan dulu sebelum mengubahnya.',
@@ -20,6 +20,8 @@ const texts = {
   totp_invalid: 'Kode salah atau sudah pernah dipakai. Tunggu sampai aplikasi menampilkan kode berikutnya, dan pastikan jam HP-mu diatur otomatis.',
   totp_secret: 'Secret ini tidak bisa dipakai untuk membuat kode. Salin lagi dari situsnya.',
   totp_state: 'Verifikasi dua langkah sudah diubah dari perangkat lain. Muat ulang halaman ini.',
+
+  leak_service: 'haveibeenpwned.com tidak bisa dihubungi. Periksa koneksi internet, lalu coba lagi.',
 
   file_unknown: 'File ini tidak dikenali.',
   file_damaged: 'File ini rusak atau terpotong, jadi tidak bisa dibaca.',

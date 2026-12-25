@@ -27,12 +27,31 @@ export function mask() {
   return h('p', { class: 'mask', 'aria-label': 'Disembunyikan' }, '\u2022'.repeat(12));
 }
 
-/** text is what to copy, or a function that gets it once it is wanted. */
-export function copyButton(app, what, text) {
+/**
+ * text is what to copy, or a function that gets it once it is wanted. name tells the
+ * button from others that copy the same kind of thing.
+ */
+export function copyButton(app, what, text, name = what) {
   return h('button', {
-    type: 'button', class: 'quiet', 'aria-label': `Salin ${what.toLowerCase()}`,
+    type: 'button', class: 'quiet', 'aria-label': `Salin ${name.toLowerCase()}`,
     onclick: () => app.copy(what, typeof text === 'function' ? text() : text),
   }, 'Salin');
+}
+
+/** A secret that is hidden until it is asked for: its place on the page, and its buttons. */
+export function hiddenSecret(app, what, secret, name = what) {
+  const value = h('div', { class: 'value' }, mask());
+  let shown = false;
+  const toggle = h('button', {
+    type: 'button', class: 'quiet', 'aria-label': `Lihat ${name.toLowerCase()}`,
+    onclick() {
+      shown = !shown;
+      value.replaceChildren(shown ? revealed(secret) : mask());
+      toggle.textContent = shown ? 'Sembunyikan' : 'Lihat';
+      toggle.setAttribute('aria-label', `${toggle.textContent} ${name.toLowerCase()}`);
+    },
+  }, 'Lihat');
+  return { value, buttons: [toggle, copyButton(app, what, secret, name)] };
 }
 
 /** Adds a show/hide button to a password input. */

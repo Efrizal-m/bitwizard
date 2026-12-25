@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,8 +40,6 @@ type Import struct {
 	TooLarge []string `json:"too_large"`
 	// Passkeys names the logins whose passkeys stay behind. BitWizard cannot use them.
 	Passkeys []string `json:"passkeys"`
-	// Histories counts the logins whose former passwords stay behind.
-	Histories int `json:"histories"`
 }
 
 const (
@@ -110,7 +110,7 @@ func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
 		var req api.CreateItemsRequest
 		for size := 0; done+len(req.Items) < len(im.Items) && len(req.Items) < api.MaxBatchItems; {
 			id := vaultcrypto.NewID()
-			blob, err := v.encrypt(id, im.Items[done+len(req.Items)])
+			blob, err := v.encrypt(id, im.Items[done+len(req.Items)], nil)
 			if err != nil {
 				return done, err
 			}
@@ -136,9 +136,9 @@ func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
 }
 
 // fingerprint identifies an item by what it says. Tags and the favourite mark are left
-// out, because people change those after an import.
+// out, because people change those after an import, and so is what the item used to say.
 func fingerprint(d ItemData) string {
-	d.V, d.Tags, d.Favorite = 0, nil, false
+	d.V, d.Tags, d.Favorite, d.History = 0, nil, false, nil
 	doc, _ := json.Marshal(d)
 	return string(doc)
 }
@@ -168,6 +168,7 @@ func tidy(d *ItemData) {
 	if len(d.Fields) == 0 {
 		d.Fields = nil
 	}
+	d.History = trimHistory(d.History, d.Password)
 }
 
 func nameFor(d ItemData) string {
@@ -273,7 +274,7 @@ type bitwardenItem struct {
 	RevisionDate  string           `json:"revisionDate,omitempty"`
 	ArchivedDate  string           `json:"archivedDate,omitempty"`
 
-	PasswordHistory []json.RawMessage `json:"passwordHistory,omitempty"`
+	PasswordHistory []bitwardenOldPassword `json:"passwordHistory,omitempty"`
 
 	// Tags is BitWizard's addition. Bitwarden ignores it; it has one folder per item.
 	Tags []string `json:"tags,omitempty"`
@@ -300,6 +301,11 @@ type bitwardenURI struct {
 
 type bitwardenNote struct {
 	Type int `json:"type"`
+}
+
+type bitwardenOldPassword struct {
+	LastUsedDate string `json:"lastUsedDate"`
+	Password     string `json:"password"`
 }
 
 // Bitwarden's item and field types.
@@ -396,12 +402,22 @@ func parseBitwarden(data []byte) (*Import, error) {
 			}
 			d.Fields = append(d.Fields, Field{Name: f.Name, Value: f.Value, Hidden: f.Type == bitwardenHidden})
 		}
-		if len(x.PasswordHistory) > 0 {
-			im.Histories++
+		for _, old := range x.PasswordHistory {
+			d.History = append(d.History, OldPassword{Password: old.Password, ReplacedAt: parseTime(old.LastUsedDate)})
 		}
+		slices.SortStableFunc(d.History, func(a, b OldPassword) int { return cmp.Compare(b.ReplacedAt, a.ReplacedAt) })
 		im.Items = append(im.Items, d)
 	}
 	return im, nil
+}
+
+// parseTime reads the way in which isoTime writes a time. It returns 0 for anything else.
+func parseTime(iso string) int64 {
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return 0
+	}
+	return t.UnixMilli()
 }
 
 // convertKind turns the contents of a card, an identity and so on into fields. It also

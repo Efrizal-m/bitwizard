@@ -1,9 +1,9 @@
 // The popup under the toolbar button: the notebook, open at the site that the user is on.
 // Everything that needs the vault is done by the background script.
-import { h, busy, confirmDialog, field } from './dom.js';
+import { h, busy, field } from './dom.js';
 import { form, passwordField } from './forms.js';
 import { generator } from './generator.js';
-import { itemLines } from './item-page.js';
+import { itemLines } from './item-lines.js';
 import { ask, say } from './link.js';
 import { codeNow, liveCode } from './live-code.js';
 import { copyButton } from './secrets.js';
@@ -41,6 +41,14 @@ const app = {
       if (err.code) app.report(err);
       else app.notify('Browser tidak mengizinkan penyalinan. Tampilkan isinya, lalu salin sendiri.', true);
     }
+  },
+
+  /** Makes a former password the current one again. That one becomes a former password. */
+  async putBack({ id }, password) {
+    await ask('setPassword', { id, password });
+    here = await ask('look', { tabId: tab.id, url: tab.url }); // the page may offer the other one now
+    await itemPage(id);
+    app.notify('Password lama dipakai lagi.');
   },
 };
 
@@ -208,12 +216,8 @@ function offerNote() {
   if (offer.state === 'changed') {
     return h('section', { class: 'offer' }, h('p', {}, 'Password yang kamu ketik berbeda dari yang tersimpan di ', h('strong', {}, offer.name), '.'),
       h('div', { class: 'actions' }, button('Perbarui password', async () => {
-        const sure = await confirmDialog({
-          title: `Ganti password ${offer.name}?`, action: 'Ganti', body: 'Password yang tersimpan sekarang tidak bisa dikembalikan lagi. Pastikan yang baru ini sudah berhasil dipakai.',
-        });
-        if (!sure) return;
         await ask('setPassword', { tabId: tab.id, id: offer.id, password: offer.password });
-        await done(`Password ${offer.name} sudah diperbarui.`);
+        await done(`Password ${offer.name} sudah diperbarui. Yang sebelumnya tetap tersimpan di item itu.`);
       }), button('Abaikan', drop, { class: 'quiet' })));
   }
   return h('section', { class: 'offer' }, h('p', {}, 'Simpan login ', h('strong', {}, offer.username || 'tanpa username'), ` untuk ${hostOf(offer.url)}?`),
