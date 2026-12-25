@@ -31,7 +31,8 @@
     repeating-linear-gradient(transparent 0 calc(var(--row) - 1px), var(--rule) calc(var(--row) - 1px) var(--row)) local var(--page);
 }
 .place { flex: none; display: flex; align-items: center; height: var(--row); padding: 0 0.75rem 0 calc(var(--margin-width) + 0.75rem); font-size: 1.25rem; }
-.place, .place .marked { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long address is cut at its start. Its end is what tells whose site it is. */
+.place .host { direction: rtl; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popup .entries { flex: none; background: none; }
 .popup .entries .entry { flex-direction: column; justify-content: center; align-items: flex-start; height: 100%; min-width: 0; padding: 0 0.5rem 0 0.75rem; border-radius: 0; font-weight: 400; text-align: left; }
 .popup .entries .entry:hover .name { text-decoration: underline; text-underline-offset: 0.2em; }

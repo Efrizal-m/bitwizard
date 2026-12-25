@@ -140,7 +140,7 @@ function row(item, i, all) {
   const site = match && !match.same_host && item.hosts?.[0]; // worth a look before filling it in here
   return h('li', {},
     h('span', { class: 'letter', 'aria-hidden': 'true' }, i === 0 || letterOf(all[i - 1].name) !== letter ? letter : ''),
-    h('button', { type: 'button', class: 'entry', 'aria-label': `Lihat ${item.name}`, onclick: go(itemPage, item.id) },
+    h('button', { type: 'button', class: 'entry', onclick: go(itemPage, item.id) },
       h('span', { class: item.favorite ? 'name marked' : 'name' }, item.name),
       h('span', { class: 'detail' }, item.type === 'note' ? 'Catatan aman' : [item.username || 'Tanpa username', site].filter(Boolean).join(', '))),
     match && button('Isi', () => fill(item.id), { class: 'solid', 'aria-label': `Isi ${item.name}` }));
@@ -163,12 +163,12 @@ async function homePage() {
     items ??= await ask('list');
     if (text !== search.value.trim()) return; // the user has typed on
     const found = matching(text);
-    show('home', h('h1', { class: 'place' }, found.length ? `${found.length} item cocok` : `Tidak ada yang cocok dengan \u201c${text}\u201d`),
+    show('home', h('h1', { class: 'place' }, found.length ? `${found.length} item cocok` : 'Tidak ada yang cocok'),
       h('ol', { class: 'entries' }, found.slice(0, 50).map(row)));
     return;
   }
   const { host, matches, insecure } = here.page;
-  const site = h('h1', { class: 'place' }, host ? h('span', { class: 'marked' }, host) : 'Bukan halaman web');
+  const site = h('h1', { class: 'place' }, host ? h('span', { class: 'marked host' }, h('bdi', {}, host)) : 'Bukan halaman web');
   const list = matches.length > 0 && h('ol', { class: 'entries' }, matches.map((item, i) => [row(item, i, matches), codeRow(item)]));
   show('home', site, ...(here.offer?.state === 'changed' ? [list, offerNote()] : [offerNote(), list]), !list && !here.offer && h('div', { class: 'empty' },
     h('p', {}, !host ? 'Buka situsnya dulu untuk mengisi login, atau cari item di atas.'
@@ -220,7 +220,7 @@ async function itemPage(id) {
   show('home', back(go(homePage)), article(h('span', { class: entry.favorite ? 'marked' : null }, entry.name), itemLines(app, entry),
     h('div', { class: 'actions' },
       matchOf(id) ? button('Isi', () => fill(id), { class: 'solid' })
-        : host && !insecure && entry.type === 'login' && h('button', { type: 'button', class: 'plain', onclick: go(otherSitePage, entry) }, `Isi di ${host}`),
+        : host && !insecure && entry.type === 'login' && h('button', { type: 'button', class: 'plain', onclick: go(otherSitePage, entry) }, 'Isi di halaman ini'),
       inVault('Ubah di web vault', `item/${id}/edit`))));
   paper.querySelector('h1').focus();
 }

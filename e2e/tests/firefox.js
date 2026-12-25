@@ -1,13 +1,14 @@
 // Firefox with the extension. Playwright cannot install extensions there, so this speaks
 // WebDriver with the geckodriver of the system instead.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { freePort } from './helpers.js';
 import { Web, pause } from './extension.js';
 
-const pack = join(import.meta.dirname, '..', '..', 'dist', 'extension', 'firefox.zip');
+const pack = join(import.meta.dirname, '..', '..', 'dist', 'extension', 'bitwizard-firefox.zip');
 const uuid = '5b3c1a52-9a4e-4f0e-8c0e-0d6a2f1b7c11'; // part of the address of the extension's pages
 const element = 'element-6066-11e4-a52e-4f735466cecf'; // how WebDriver marks a reference to one
 
@@ -44,6 +45,19 @@ export class Firefox extends Web {
     this.url += `/session/${sessionId}`;
     this.version = capabilities.browserVersion;
     await this.ask('/moz/addon/install', { path: pack, temporary: true });
+    // Without a window manager nobody tells the window that it is the active one, and
+    // Firefox closes popups right away in windows that are not.
+    await promisify(execFile)('xdotool', ['search', '--sync', '--onlyvisible', '--class', 'firefox', 'windowfocus']);
+  }
+
+  /** Runs a script in the browser's own window. */
+  async inside(script) {
+    await this.ask('/moz/context', { context: 'chrome' });
+    try {
+      return await this.ask('/execute/sync', { script, args: [] });
+    } finally {
+      await this.ask('/moz/context', { context: 'content' });
+    }
   }
 
   async dispose() {
@@ -87,7 +101,7 @@ export class Firefox extends Web {
   }
 
   async click(label) {
-    await this.ask(`/element/${await this.find(`//button[normalize-space()="${label}" or @aria-label="${label}"]`)}/click`, {});
+    await this.ask(`/element/${await this.find(`//button[normalize-space()="${label}" or @aria-label="${label}" or span="${label}"]`)}/click`, {});
   }
 
   async type(label, text) {

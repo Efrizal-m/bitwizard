@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"maps"
 	"os"
@@ -67,7 +66,7 @@ func run(core, loader, out string) error {
 		if files["manifest.json"], err = manifest(browser); err != nil {
 			return err
 		}
-		if err := write(filepath.Join(out, browser), files); err != nil {
+		if err := write(filepath.Join(out, browser), filepath.Join(out, "bitwizard-"+browser+".zip"), files); err != nil {
 			return err
 		}
 	}
@@ -116,16 +115,14 @@ func manifest(browser string) ([]byte, error) {
 	return json.MarshalIndent(merged, "", "  ")
 }
 
-func write(dir string, files map[string][]byte) (err error) {
+func write(dir, zipName string, files map[string][]byte) (err error) {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	archive, err := os.Create(dir + ".zip")
-	if errors.Is(err, fs.ErrNotExist) {
-		if err = os.MkdirAll(filepath.Dir(dir), 0o755); err == nil {
-			archive, err = os.Create(dir + ".zip")
-		}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
+	archive, err := os.Create(zipName)
 	if err != nil {
 		return err
 	}

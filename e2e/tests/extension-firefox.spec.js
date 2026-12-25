@@ -12,8 +12,12 @@ const test = base.extend({
     const firefox = new Firefox(server);
     await firefox.start();
     await use(firefox);
+    if (info.status !== info.expectedStatus) {
+      const state = await firefox.inside(`return JSON.stringify({ active: Services.focus.activeWindow?.location.href, focused: Services.focus.focusedElement?.outerHTML.slice(0, 200),
+        popups: [...document.querySelectorAll('.webextension-popup-browser')].map((el) => [el.currentURI?.spec, el.closest('panel')?.state, el.contentTitle]) })`).catch((err) => err.message);
+      console.log(`Firefox ${firefox.version}\n${state}\n${firefox.log.slice(-3000)}`);
+    }
     await firefox.dispose();
-    if (info.status !== info.expectedStatus) console.log(`Firefox ${firefox.version}\n${firefox.log.slice(-4000)}`);
   },
 });
 
@@ -44,6 +48,7 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   expect(await typed()).toEqual(['', '']);
   await press('alt+shift+l');
   await pause(2000);
+  console.log(await firefox.inside(`return JSON.stringify([Services.focus.activeWindow?.location.href, Services.focus.focusedElement?.outerHTML.slice(0, 200), [...document.querySelectorAll('.webextension-popup-browser')].map((el) => [el.currentURI?.spec, el.closest('panel')?.state])])`));
   await press('Return');
   await expect.poll(typed).toEqual(filled);
 
@@ -75,7 +80,7 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   const clipboard = async () => (await promisify(execFile)('xclip', ['-o', '-selection', 'clipboard'])).stdout;
   await firefox.page('popup.html');
   await firefox.type('Cari di semua item', 'toko');
-  await firefox.click('Lihat Toko');
+  await firefox.click('Toko');
   await firefox.click('Salin password');
   await expect.poll(clipboard).toBe('kunci-toko-1');
   await expect.poll(clipboard, { timeout: 45_000, intervals: [1000] }).toBe(' ');

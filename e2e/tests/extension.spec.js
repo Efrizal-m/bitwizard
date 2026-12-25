@@ -97,7 +97,7 @@ test('keeps a login away from other sites until the user has looked twice', asyn
   const popup = await chrome.popup('alt+l');
   await expect(popup.getByText('Belum ada login untuk situs ini.')).toBeVisible();
   await press('t', 'o', 'k', 'o', 'Return'); // typing searches the whole vault
-  await popup.getByRole('button', { name: 'Isi di tok0.example' }).click();
+  await popup.getByRole('button', { name: 'Isi di halaman ini' }).click();
   await expect(popup.getByText('Situs tiruan memakai alamat yang mirip.')).toBeVisible();
   await expect(popup.locator('.lines')).toContainText('toko.example');
   await expect(popup.getByRole('button', { name: 'Batal' })).toBeFocused();
@@ -118,7 +118,7 @@ test('keeps a login away from other sites until the user has looked twice', asyn
   await chrome.visit('toko-baru.example');
   const again = await chrome.popup();
   await press('t', 'o', 'k', 'o', 'Return');
-  await again.getByRole('button', { name: 'Isi di toko-baru.example' }).click();
+  await again.getByRole('button', { name: 'Isi di halaman ini' }).click();
   await again.getByRole('button', { name: 'Tambahkan alamat ini dan isi' }).click();
   await expect.poll(() => typed(page)).toEqual({ user: email, pass: shop.password });
   await server.cli('sync');
@@ -316,7 +316,7 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   await chrome.context.grantPermissions(['clipboard-read'], { origin: 'https://toko.example' });
   const page = await chrome.visit('toko.example');
   const popup = await chrome.popup();
-  await popup.getByRole('button', { name: 'Lihat Toko' }).click();
+  await popup.getByRole('button', { name: /^Toko/ }).click();
   await popup.getByRole('button', { name: 'Salin password' }).click();
   await expect(popup.getByRole('status')).toContainText('Password tersalin.');
   await popup.close();
