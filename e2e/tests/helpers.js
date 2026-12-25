@@ -170,12 +170,13 @@ export { expect };
 
 /**
  * Opens the vault in a new page. Its Cross-Origin-Opener-Policy moves it to a process of
- * its own, and every now and then Playwright's Firefox misses that: the vault is on the
- * screen, but Playwright still sees the empty page from before. A second try works,
- * because the page has moved by then. (A bare page with only that header does the same.)
+ * its own, and every now and then that gets stuck in the browsers of Playwright. Its
+ * Firefox has the vault on the screen, but Playwright still sees the empty page from
+ * before. (A bare page with only that header does the same.) Its WebKit receives the whole
+ * page and then does nothing with it, about once in 3000 visits. A second try works.
  */
 export async function visit(page, { url }) {
-  if (test.info().project.use.defaultBrowserType !== 'firefox') await page.goto(url);
+  if (test.info().project.use.defaultBrowserType === 'chromium') await page.goto(url);
   else await page.goto(url, { timeout: 5000 }).catch(() => page.goto(url));
 }
 
