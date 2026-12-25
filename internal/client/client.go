@@ -76,11 +76,15 @@ func IsCode(err error, code string) bool {
 	return errors.As(err, &ae) && ae.Code == code
 }
 
-// decodeError turns the body of a failed response into an APIError.
-func decodeError(status int, statusText string, body []byte) error {
+// decodeError turns the body of a failed response into an APIError. A proxy that has no
+// server behind it answers too, in its own words; for the caller nobody was there.
+func decodeError(status int, body []byte) error {
 	var e api.Error
 	if json.Unmarshal(body, &e) != nil || e.Code == "" {
-		e = api.Error{Code: api.CodeInternal, Message: "unexpected response: " + statusText}
+		if status >= 502 && status <= 504 {
+			return &UnreachableError{Err: fmt.Errorf("the proxy in front of it answered with status %d", status)}
+		}
+		e = api.Error{Code: api.CodeInternal, Message: fmt.Sprintf("unexpected response with status %d", status)}
 	}
 	return &APIError{Status: status, Code: e.Code, Message: e.Message, Item: e.Item, RetryAfter: e.RetryAfter}
 }
@@ -112,8 +116,25 @@ func (a *API) doSlow(ctx context.Context, method, path string, in, out any) erro
 }
 
 func (a *API) Status(ctx context.Context) (api.Status, error) {
+	return a.StatusFor(ctx, "", 0)
+}
+
+// StatusFor also asks whether the server still holds what a client has a copy of: a
+// database, as of a revision.
+func (a *API) StatusFor(ctx context.Context, database string, rev int64) (api.Status, error) {
+	path := api.Prefix + "/status"
+	if database != "" {
+		path = fmt.Sprintf("%s?database=%s&rev=%d", path, url.QueryEscape(database), rev)
+	}
 	var out api.Status
-	return out, a.do(ctx, methodGet, api.Prefix+"/status", nil, &out)
+	return out, a.do(ctx, methodGet, path, nil, &out)
+}
+
+// Session returns the session that the caller is signed in with, and what it takes to
+// unlock its vault.
+func (a *API) Session(ctx context.Context) (api.SessionInfo, error) {
+	var out api.SessionInfo
+	return out, a.do(ctx, methodGet, api.Prefix+"/session", nil, &out)
 }
 
 func (a *API) Sessions(ctx context.Context) ([]api.Session, error) {
@@ -173,6 +194,18 @@ type State struct {
 	SessionID       string                `json:"session_id"`
 	KDF             vaultcrypto.KDFParams `json:"kdf"`
 	WrappedVaultKey []byte                `json:"wrapped_vault_key"`
-	LastRev         int64                 `json:"last_rev"`
-	Items           map[string]api.Item   `json:"items"`
+	// Database names the server's database that LastRev counts the changes of.
+	Database string              `json:"database,omitempty"`
+	LastRev  int64               `json:"last_rev"`
+	Items    map[string]api.Item `json:"items"`
+}
+
+// Seen is the latest revision in the state. It is ahead of LastRev after a change that
+// this client made itself, until the next sync.
+func (st *State) Seen() int64 {
+	seen := st.LastRev
+	for _, it := range st.Items {
+		seen = max(seen, it.Rev)
+	}
+	return seen
 }

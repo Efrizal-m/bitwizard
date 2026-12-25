@@ -67,6 +67,10 @@ type Error struct {
 type Status struct {
 	Initialized bool   `json:"initialized"`
 	Version     string `json:"version"`
+	// Holds answers a client that keeps a copy of the vault and names the database and the
+	// latest revision in it: this server still has all of that. The client asks when its
+	// session has ended, before it deletes what might be the last copy.
+	Holds bool `json:"holds,omitempty"`
 }
 
 // SetupRequest creates the first and only account. It is accepted once, with the
@@ -167,6 +171,9 @@ type SyncResponse struct {
 	// BackupKeyNeeded asks a client that has just used the master password to supply
 	// the key for backups with BackupKeyRequest.
 	BackupKeyNeeded bool `json:"backup_key_needed,omitempty"`
+	// Database identifies the server's database. A server that was set up again or
+	// recovered from a backup has another one, and with it another history.
+	Database string `json:"database,omitempty"`
 }
 
 // ChangePasswordRequest replaces the account's credentials. The vault key itself does

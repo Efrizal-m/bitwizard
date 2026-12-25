@@ -22,11 +22,18 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/totp"
 )
 
-// core holds the signed-in vault. Every call has mu for as long as it runs.
+// core holds the vault. Every call has mu for as long as it runs, except where it waits
+// for something that the vault is not needed for; see away.
 type core struct {
 	mu    sync.Mutex
 	api   *client.API
 	vault *client.Vault
+	// syncedAt is when the vault was last the same as the server's, 0 while it is empty.
+	syncedAt int64
+	// met means that the server has accepted this browser's session, and lost that it did
+	// not answer the last time. While detached, the vault is a copy that has no server.
+	met, lost, detached bool
+	copy                keeper
 	// pending is a file that has been read and shown to the user, and not imported yet.
 	pending *client.Import
 	// master is what makes the master password easy to guess, if anything does. The
@@ -57,9 +64,25 @@ type summary struct {
 }
 
 type list struct {
-	Email  string    `json:"email"`
-	Items  []summary `json:"items"`
-	Broken int       `json:"broken"`
+	Email    string    `json:"email"`
+	Items    []summary `json:"items"`
+	Broken   int       `json:"broken"`
+	SyncedAt int64     `json:"synced_at"`
+	// Server is "ok", "waiting" for its first answer, "lost", or "none" for a mere copy.
+	Server string `json:"server"`
+	Copy   *about `json:"copy"`
+}
+
+func (c *core) server() string {
+	switch {
+	case c.detached:
+		return "none"
+	case c.lost:
+		return "lost"
+	case !c.met:
+		return "waiting"
+	}
+	return "ok"
 }
 
 func (c *core) list() (*list, error) {
@@ -69,7 +92,10 @@ func (c *core) list() (*list, error) {
 	}
 	// Any other error means some items could not be decrypted. The rest are still shown,
 	// together with the number of missing ones.
-	out := &list{Email: c.vault.State.Email, Items: []summary{}, Broken: len(c.vault.State.Items) - len(entries)}
+	out := &list{
+		Email: c.vault.State.Email, Items: []summary{}, Broken: len(c.vault.State.Items) - len(entries),
+		SyncedAt: c.syncedAt, Server: c.server(), Copy: c.copy.about,
+	}
 	for _, e := range entries {
 		out.Items = append(out.Items, summary{
 			ID: e.ID, Type: e.Type, Name: e.Name, Username: e.Username, URIs: e.URIs, Tags: e.Tags,
@@ -166,23 +192,45 @@ func (c *core) export(ctx context.Context, password, filePassword string) (*expo
 	}
 	// A session that was revoked gets nothing. A server that is down must not keep the
 	// owner from saving what is on the screen.
-	if err := c.vault.ReportExport(ctx, filePassword != ""); err != nil && !client.IsUnreachable(err) {
-		return nil, err
+	if !c.detached {
+		err := c.reach(ctx)
+		if err == nil {
+			err = c.vault.ReportExport(ctx, filePassword != "")
+		}
+		if err != nil && !client.IsUnreachable(err) {
+			return nil, err
+		}
 	}
 	return &exported{Content: string(out.Data), Items: out.Items, Broken: out.Broken}, nil
 }
 
+// away lets go of the vault while work waits for the network, so that the rest of it can
+// be used in the meantime.
+func away[T any](c *core, work func() (T, error)) (T, error) {
+	c.mu.Unlock()
+	defer c.mu.Lock()
+	return work()
+}
+
+// call answers the page, and brings the copy in this browser up to date if there is one.
 func (c *core) call(ctx context.Context, method string, a args) (any, error) {
+	out, err := c.answer(ctx, method, a)
+	c.keep()
+	return out, err
+}
+
+func (c *core) answer(ctx context.Context, method string, a args) (any, error) {
 	switch method {
-	case "status":
-		return c.api.Status(ctx)
-	case "resume":
-		v, err := client.Resume(ctx, c.api)
-		if err != nil {
-			return nil, err
-		}
-		c.vault = v
-		return map[string]string{"email": v.State.Email}, nil
+	case "begin":
+		return c.begin(), nil
+	case "contact":
+		return c.contact(ctx)
+	case "openCopy":
+		return c.openCopy()
+	case "copyState":
+		return c.copyState()
+	case "dropCopy":
+		return nil, c.drop(false)
 	case "setup":
 		if err := checkPassword(a.Password, a.Email); err != nil {
 			return nil, err
@@ -205,7 +253,8 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.vault = v
+		c.vault, c.syncedAt, c.copy.base = v, 0, false
+		c.met, c.lost = true, false
 		c.judgeMaster(a.Password)
 		return nil, c.sync(ctx)
 	case "generate":
@@ -217,7 +266,7 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		return client.GeneratePassphrase(a.Words)
 	}
 
-	// Everything below needs a signed-in vault.
+	// Everything below needs a vault, but no server.
 	if c.vault == nil {
 		return nil, client.ErrLocked
 	}
@@ -228,10 +277,9 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, err
 		}
 		c.judgeMaster(a.Password)
-		return nil, c.sync(ctx)
-	case "logout":
-		return nil, v.Logout(ctx)
-	case "sync":
+		if c.syncedAt != 0 {
+			return nil, nil // there is a copy to show, and the page asks for what is new
+		}
 		return nil, c.sync(ctx)
 	case "list":
 		return c.list()
@@ -247,6 +295,35 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		return c.health()
 	case "checkLeaks":
 		return c.checkLeaks(ctx)
+	case "newTwoFactorSecret":
+		return c.newTwoFactorSecret()
+	case "export":
+		return c.export(ctx, a.Password, a.Next)
+	case "keepCopy":
+		return c.keepCopy()
+	}
+
+	// And this is what the server has to do.
+	if err := c.reach(ctx); err != nil {
+		return nil, err
+	}
+	out, err := c.remote(ctx, method, a)
+	c.lost = client.IsUnreachable(err)
+	return out, err
+}
+
+// remote carries out what needs the server. Changes to the vault hold on to it until the
+// server has answered.
+func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
+	v := c.vault
+	switch method {
+	case "sync":
+		return nil, c.sync(ctx)
+	case "logout":
+		if err := v.Logout(ctx); err != nil {
+			return nil, err
+		}
+		return nil, c.drop(false)
 	case "add":
 		return v.Add(ctx, a.Item)
 	case "update":
@@ -262,11 +339,14 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 	case "purge":
 		return nil, v.Purge(ctx, a.ID)
 	case "sessions":
-		return c.api.Sessions(ctx)
+		return away(c, func() (any, error) { return c.api.Sessions(ctx) })
 	case "revoke":
-		return nil, c.api.RevokeSession(ctx, a.ID)
+		return away(c, func() (any, error) { return nil, c.api.RevokeSession(ctx, a.ID) })
 	case "revokeAll":
-		return nil, c.api.RevokeAllSessions(ctx)
+		if err := c.api.RevokeAllSessions(ctx); err != nil {
+			return nil, err
+		}
+		return nil, c.drop(false)
 	case "changePassword":
 		if err := checkPassword(a.Next, v.State.Email); err != nil {
 			return nil, err
@@ -275,11 +355,10 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 			return nil, err
 		}
 		c.judgeMaster(a.Next)
+		c.keepWithNewPassword()
 		return nil, nil
 	case "twoFactor":
-		return c.api.TwoFactor(ctx)
-	case "newTwoFactorSecret":
-		return c.newTwoFactorSecret()
+		return away(c, func() (any, error) { return c.api.TwoFactor(ctx) })
 	case "enableTwoFactor":
 		return v.EnableTwoFactor(ctx, a.Password, a.Secret, a.Code)
 	case "disableTwoFactor":
@@ -287,11 +366,11 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 	case "newRecoveryCodes":
 		return v.NewRecoveryCodes(ctx, a.Password, a.Code)
 	case "backup":
-		return c.api.Backup(ctx)
+		return away(c, func() (any, error) { return c.api.Backup(ctx) })
 	case "backupNow":
-		return c.api.BackupNow(ctx)
+		return away(c, func() (any, error) { return c.api.BackupNow(ctx) })
 	case "latestBackup":
-		return c.api.LatestBackup(ctx)
+		return away(c, func() (any, error) { return c.api.LatestBackup(ctx) })
 	case "connectDrive":
 		return v.ConnectDrive(ctx, a.Password, a.ClientID, a.ClientSecret)
 	case "disconnectDrive":
@@ -316,8 +395,6 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		im := c.pending
 		c.pending = nil
 		return v.Import(ctx, im)
-	case "export":
-		return c.export(ctx, a.Password, a.Next)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -346,9 +423,7 @@ func (c *core) checkLeaks(ctx context.Context) (*report, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Unlock()
-	err = check.Fetch(ctx)
-	c.mu.Lock()
+	_, err = away(c, func() (any, error) { return nil, check.Fetch(ctx) })
 	v.Learn(check)
 	if err != nil {
 		return nil, err
@@ -357,8 +432,21 @@ func (c *core) checkLeaks(ctx context.Context) (*report, error) {
 }
 
 func (c *core) sync(ctx context.Context) error {
-	_, err := c.vault.Sync(ctx)
-	return err
+	v := c.vault
+	pull := v.StartSync()
+	changes, err := away(c, func() (*client.Changes, error) { return pull.Fetch(ctx) })
+	if c.lost = client.IsUnreachable(err); err != nil {
+		return err
+	}
+	if c.vault != v {
+		return client.ErrLocked // signed out in the meantime
+	}
+	if changes.Rebuilt() {
+		c.copy.base = false
+	}
+	v.Apply(changes)
+	c.syncedAt, c.copy.fresh = time.Now().UnixMilli(), true
+	return nil
 }
 
 func main() {

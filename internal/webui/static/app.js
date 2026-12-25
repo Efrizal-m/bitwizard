@@ -1,7 +1,7 @@
 // Starts the web vault and ties its pages together. This file holds what the pages
 // share: the decrypted list (names and usernames, no secrets), the route, and locking.
-import { h, confirmDialog } from './dom.js';
-import { Vault } from './vault.js';
+import { h, busy, confirmDialog, formatRecent, formatTime } from './dom.js';
+import { Vault, VaultError } from './vault.js';
 import { explain } from './messages.js';
 import { copySecret } from './clipboard.js';
 import { describeDevice } from './device.js';
@@ -15,9 +15,15 @@ import { healthPage } from './health.js';
 import { twoFactorPage } from './two-factor-page.js';
 import { backupPage } from './backup-page.js';
 import { exportPage, importPage } from './transfer-page.js';
+import { forgetPage, keepPage, offlinePage, onNewVersion } from './offline-page.js';
 
 const LOCK_AFTER = 15 * 60_000;
 const RESYNC_AFTER = 60_000;
+// How soon to look for a server that is gone. The first tries follow quickly, because a
+// phone that has just been picked up needs a moment to get its network back.
+const RETRY_FIRST = 2000;
+const RETRY_LAST = 30_000;
+const GRACE = 1500; // for the server to bring a copy up to date before it is shown
 
 const icon = new URL('./icon.svg', import.meta.url).href;
 const notice = document.getElementById('notice');
@@ -25,11 +31,16 @@ const notice = document.getElementById('notice');
 let index = null; // the open book's left page, or null while the vault is locked
 let leaf = null;
 let book = null;
+let strip = null;
 let lastActivity = Date.now();
-let resuming = null;
+let worker = null; // what the present worker has found: a copy here, and an answer from the server
 let shownHash = '';
+let failed = false; // the right page could not be shown
+let outdated = false; // the browser has a newer version of this page
 let ticket = 0;
 let noticeTimer = 0;
+let retryTimer = 0;
+let retryAfter = RETRY_FIRST;
 
 const app = {
   root: document.getElementById('app'),
@@ -39,15 +50,15 @@ const app = {
   items: [],
   broken: 0,
   syncedAt: 0,
+  server: 'ok', // or 'waiting' for its first answer, 'lost', or 'none' for a mere copy
+  stored: null, // what is known about the copy in this browser, if there is one
+  detached: false, // showing that copy, whatever the server says
   backup: null, // how the server's backups are doing, once it has said so
   route: null,
   dirty: false,
 
   /** Like vault.call, but an expired session leads back to the login screen. */
   call: (method, params) => guard(app.vault.call(method, params)),
-
-  /** Waits until the worker knows which session it belongs to. */
-  resumed: () => guard(resuming.catch(() => resume())),
 
   report(err) {
     if (err.code !== 'reset') app.notify(explain(err));
@@ -75,10 +86,29 @@ const app = {
 
   copyPassword: (id) => app.copy('Password', app.call('get', { id }).then((entry) => entry.password)),
 
+  /** Opens the vault with the master password: from the copy at once, or with the server. */
+  async unlock(password) {
+    const mine = worker;
+    const copied = app.detached || opensAlone(await mine.copy);
+    if (!copied) await admitted();
+    await app.call('unlock', { password });
+    let pending = false;
+    if (copied && !app.detached) {
+      pending = true;
+      const fresh = app.refresh(false).then(() => { pending = false; });
+      if (app.server !== 'lost') await Promise.race([fresh, new Promise((resolve) => { setTimeout(resolve, GRACE); })]);
+      if (mine !== worker) throw new VaultError({ code: 'reset', message: 'signed out in the meantime' });
+    }
+    const early = pending;
+    await app.open();
+    if (early && !pending) await showList(); // the news came while the book was being opened
+  },
+
   /** Shows the vault after a successful login or unlock. */
   async open() {
+    strip = h('div', { class: 'strip', role: 'status', hidden: true });
     await load();
-    app.syncedAt = lastActivity = Date.now();
+    lastActivity = Date.now();
     index = createIndex(app);
     leaf = h('section', { class: 'page leaf', 'aria-label': 'Isi' });
     const link = (href, label) => h('a', { href, 'data-nav': href }, label);
@@ -89,6 +119,7 @@ const app = {
         h('nav', { class: 'nav', 'aria-label': 'Menu' },
           link('#/', 'Daftar'), link('#/new', 'Tambah'), link('#/generator', 'Generator'), link('#/account', 'Akun')),
         h('button', { type: 'button', class: 'lock', onclick: () => lock() }, 'Kunci')),
+      strip,
       h('main', {}, index.tabs, index.page, leaf));
     app.root.replaceChildren(book);
     index.render();
@@ -98,14 +129,31 @@ const app = {
     await showRoute();
   },
 
+  /** Opens the copy in this browser for what it is, whatever the server says. */
+  async openCopy() {
+    close();
+    app.vault.reset();
+    app.detached = true;
+    worker = { copy: app.vault.call('openCopy') };
+    try {
+      app.stored = await worker.copy;
+      app.email = app.stored.email;
+      unlockScreen(app, `Salinan vault di perangkat ini, dari ${formatTime(app.stored.synced_at)}.`);
+    } catch (err) {
+      if (err.code === 'reset') return; // asked twice
+      app.detached = false;
+      failureScreen(app, explain(err), 'Kembali', () => start());
+    }
+  },
+
   /** Asks the server about its backups, and shows a warning by the list if they fail. */
   async refreshBackup() {
     app.backup = await app.call('backup');
-    app.showBackupState();
+    app.showAlerts();
     return app.backup;
   },
 
-  showBackupState: () => index?.renderBackup(),
+  showAlerts: () => index?.renderAlerts(),
 
   /** Tells how many recovery codes are left after one was used to sign in. */
   async warnAboutRecoveryCodes(code) {
@@ -116,19 +164,21 @@ const app = {
 
   /** Fetches changes from the server; by hand, or quietly when the page comes back into view. */
   async refresh(byHand) {
+    if (byHand) retryAfter = RETRY_FIRST;
     try {
       const version = () => {
         const item = app.items.find(({ id }) => id === app.route?.id);
         return item && `${item.updated_at} ${item.deleted_at}`;
       };
       const before = version();
-      await app.call('sync');
-      await load();
-      app.syncedAt = Date.now();
-      index?.render();
+      try {
+        await app.call('sync');
+      } finally {
+        await showList(); // also after a failure, because that is something to tell
+      }
       app.refreshBackup().catch(() => {});
       // An open item must not go on showing a password that was changed elsewhere.
-      if (app.route?.name === 'item' && version() !== before) await showRoute();
+      if (failed || (app.route?.name === 'item' && version() !== before)) await showRoute();
       if (byHand) app.notify('Daftar sudah sesuai dengan server.');
     } catch (err) {
       if (byHand) app.report(err);
@@ -182,12 +232,17 @@ const app = {
   },
 
   async signOut() {
+    if (!await worthLosing('Keluar')) return;
     try {
-      await app.resumed();
+      if (!index) await admitted();
       await app.vault.call('logout');
     } catch (err) {
-      if (err.code !== 'unauthorized') {
+      if (!['unauthorized', 'storage'].includes(err.code)) {
         app.report(err);
+        return;
+      }
+      if (err.code === 'storage') {
+        leave('Kamu sudah keluar, tetapi salinan di perangkat ini tidak bisa dihapus. Hapus data situs ini lewat setelan browser.');
         return;
       }
     }
@@ -195,9 +250,12 @@ const app = {
   },
 
   async signOutEverywhere() {
+    if (!await worthLosing('Keluarkan semua')) return;
     await app.call('revokeAll');
     leave('Semua perangkat sudah dikeluarkan.');
   },
+
+  restart: (message) => restart(message),
 
   reroute: () => showRoute(),
 
@@ -210,6 +268,49 @@ async function load() {
   app.email = list.email;
   app.items = list.items;
   app.broken = list.broken;
+  app.syncedAt = list.synced_at;
+  app.server = list.server;
+  app.stored = list.copy;
+  tellServer();
+  clearTimeout(retryTimer);
+  if (absent()) {
+    retryTimer = setTimeout(retry, retryAfter);
+    retryAfter = Math.min(2 * retryAfter, RETRY_LAST);
+  } else {
+    retryAfter = RETRY_FIRST;
+  }
+}
+
+/** Whether the server should be there, and is not. */
+const absent = () => ['lost', 'waiting'].includes(app.server);
+
+/** Looks whether the server is back, if somebody is there to see it. */
+function retry() {
+  if (index && absent() && document.visibilityState === 'visible') app.refresh(false);
+}
+
+/** Says so above the pages when what they show does not come from the server right now. */
+function tellServer() {
+  if (!strip) return;
+  const from = formatRecent(app.syncedAt);
+  const text = {
+    waiting: `Menghubungi server. Ini salinan dari ${from}.`,
+    lost: app.stored ? `Server tidak terjangkau. Ini salinan dari ${from}, dan hanya bisa dibaca.`
+      : 'Server tidak terjangkau. Vault hanya bisa dibaca, dan setelah terkunci baru bisa dibuka lagi saat server kembali.',
+    none: `Ini salinan di perangkat ini dari ${from}, bukan isi server.`,
+  }[app.server];
+  strip.hidden = !text;
+  if (!text || strip.dataset.server === app.server) {
+    if (text) strip.firstChild.textContent = text;
+    return;
+  }
+  strip.dataset.server = app.server;
+  const button = (label, onclick) => h('button', { type: 'button', class: 'quiet', onclick }, label);
+  strip.replaceChildren(h('span', {}, text), ...{
+    waiting: [],
+    lost: [button('Sambungkan', (event) => busy(event.target, 'Menghubungi\u2026', () => app.refresh(true), app.report))],
+    none: [button('Tutup', () => restart())],
+  }[app.server]);
 }
 
 /** Changes an item and brings the list up to date, also when the change was refused. */
@@ -217,21 +318,25 @@ async function mutate(method, params) {
   try {
     return await app.call(method, params);
   } finally {
-    if (index) {
-      await load();
-      index?.render();
-    }
+    await showList();
   }
+}
+
+/** Brings the list on the screen up to date with the worker's. */
+async function showList() {
+  if (!index) return;
+  await load();
+  index?.render();
 }
 
 async function guard(work) {
   try {
     return await work;
   } catch (err) {
-    if (err.code !== 'unauthorized') throw err;
-    close();
-    app.vault.reset();
-    loginScreen(app, explain(err));
+    // An open vault that is locked all of a sudden was the copy of another account.
+    if (err.code === 'unauthorized') restart(explain(err));
+    else if (err.code === 'locked' && index) restart();
+    else throw err;
     err.code = 'reset'; // already dealt with; callers stay quiet about it
     throw err;
   }
@@ -241,35 +346,51 @@ async function guard(work) {
 
 /** Drops everything decrypted that this page holds. */
 function close() {
-  index = leaf = book = null;
+  index = leaf = book = strip = null;
   app.items = [];
   app.backup = null;
   app.dirty = false;
   app.route = null;
   ticket++;
   clearTimeout(noticeTimer);
+  clearTimeout(retryTimer);
+  retryAfter = RETRY_FIRST;
   notice.replaceChildren();
   for (const dialog of document.querySelectorAll('dialog')) dialog.remove();
 }
 
 function lock(message) {
   if (!index) return;
+  if (app.detached) {
+    restart(message);
+    return;
+  }
+  if (outdated) {
+    location.reload();
+    return;
+  }
   close();
   app.vault.reset();
-  resume().catch(() => {}); // reported when the user tries to unlock
-  unlockScreen(app, message);
+  begin();
+  standBy(message, unlockScreen(app, message));
 }
 
+/** After signing out, nothing stays in this browser. */
 function leave(message) {
   close();
   app.vault.reset();
+  worker = app.stored = null;
+  forgetPage().catch(() => {});
   history.replaceState(null, '', '#/');
   loginScreen(app, message);
 }
 
-function resume() {
-  resuming = app.vault.call('resume');
-  return resuming;
+/** Asks before signing out deletes a copy that has more than the server. */
+async function worthLosing(action) {
+  return !app.stored?.missing || confirmDialog({
+    title: 'Hapus juga salinan lama?', danger: true, action,
+    body: `Di perangkat ini ada salinan dengan ${app.stored.missing} item yang tidak ada di server. Keluar menghapus salinan itu.`,
+  });
 }
 
 function checkIdle() {
@@ -288,8 +409,19 @@ setInterval(checkIdle, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   checkIdle();
-  if (index && !app.dirty && Date.now() - app.syncedAt > RESYNC_AFTER) app.refresh(false);
+  retryAfter = RETRY_FIRST;
+  if (absent()) retry();
+  else if (index && !app.detached && !app.dirty && Date.now() - app.syncedAt > RESYNC_AFTER) app.refresh(false);
 });
+addEventListener('online', () => {
+  retryAfter = RETRY_FIRST;
+  retry();
+});
+
+// On a phone the page can stay open for weeks. It changes over to a new version the next time
+// that the vault gets locked.
+onNewVersion(() => { outdated = true; });
+
 // Leaving the page destroys the vault, so the back button cannot bring it back open.
 addEventListener('pagehide', () => {
   close();
@@ -301,7 +433,8 @@ addEventListener('pageshow', (event) => { if (event.persisted) location.reload()
 // ---- routes ----
 
 const accountPages = {
-  health: healthPage, '2fa': twoFactorPage, backup: backupPage, import: importPage, export: exportPage, devices: devicesPage, password: passwordPage,
+  health: healthPage, '2fa': twoFactorPage, backup: backupPage, offline: offlinePage, import: importPage, export: exportPage,
+  devices: devicesPage, password: passwordPage,
 };
 
 function parseRoute() {
@@ -329,13 +462,16 @@ async function showRoute() {
   const mine = ++ticket;
   const route = parseRoute();
   let content;
+  let problem = null;
   try {
     content = await pageFor(route);
   } catch (err) {
     if (err.code === 'reset') return;
+    problem = err;
     content = h('div', { class: 'blank' }, h('p', {}, explain(err)), h('a', { class: 'plain', href: '#/' }, 'Ke daftar'));
   }
   if (mine !== ticket || !leaf) return; // the user has already moved on
+  failed = Boolean(problem);
   app.route = route;
   app.dirty = false;
   book.dataset.view = route.name === 'list' ? 'index' : 'leaf';
@@ -393,24 +529,98 @@ function broken(reason) {
     'Muat ulang', () => location.reload());
 }
 
-async function start() {
+const opensAlone = (copy) => Boolean(copy && !copy.missing);
+
+/** Lets a fresh worker look for a copy in this browser, and then ask the server. */
+function begin() {
+  const begun = app.vault.call('begin');
+  const mine = worker = { copy: begun.then(({ copy }) => copy), server: begun.then(() => app.vault.call('contact')) };
+  begun.then(({ wanted, copy }) => {
+    if (mine === worker) app.stored = copy;
+    // What another tab or the browser itself has left over is of no use without a copy.
+    if (!wanted) return forgetPage();
+  }).catch(() => {});
+  for (const answer of [mine.copy, mine.server]) answer.catch(() => {}); // whoever waits for it hears about it
+  app.server = 'waiting';
+}
+
+/** Shows how to get into the vault: with the copy at once, or after the server's answer. */
+async function start(message) {
   loadingScreen(app);
+  begin();
+  const mine = worker;
+  const copy = await mine.copy.catch(() => null);
+  if (mine !== worker) return;
+  if (opensAlone(copy)) app.email = copy.email;
+  await standBy(message, opensAlone(copy) ? unlockScreen(app, message) : null);
+}
+
+/**
+ * Waits for the server's first word about this browser, and shows the screen that fits.
+ * remark writes on the unlock screen, if that is what the user sees in the meantime.
+ */
+async function standBy(message, remark) {
+  const mine = worker;
+  let at;
   try {
-    app.email = (await resume()).email;
-    unlockScreen(app);
+    at = await mine.server;
   } catch (err) {
-    if (err.code !== 'unauthorized') {
-      failureScreen(app, explain(err), 'Coba lagi', start);
-      return;
+    if (mine !== worker || err.code === 'reset') return;
+    app.server = 'lost';
+    if (!remark) {
+      failureScreen(app, explain(err), 'Coba lagi', () => start(message));
+    } else if (opensAlone(app.stored)) {
+      const reason = err.code === 'unreachable' ? 'Server tidak terjangkau.' : explain(err);
+      remark(`${reason} Yang akan terbuka salinan dari ${formatRecent(app.stored.synced_at)}, dan hanya bisa dibaca.`);
     }
-    try {
-      const { initialized } = await app.vault.call('status');
-      if (initialized) loginScreen(app);
-      else setupScreen(app);
-    } catch (failure) {
-      failureScreen(app, explain(failure), 'Coba lagi', start);
-    }
+    return;
   }
+  if (mine !== worker) return;
+  if (!at.signed_in) {
+    turnAway(at, remark ? explain({ code: 'unauthorized' }) : message);
+    return;
+  }
+  app.stored = at.copy;
+  app.server = 'ok';
+  if (at.copy) keepPage().catch(() => {}); // the browser may have dropped it, or have an old one
+  if (index ? !at.unlocked : at.email !== app.email || !remark) {
+    // Also when the copy turned out to be that of another account.
+    app.email = at.email;
+    if (index) restart(message);
+    else unlockScreen(app, message);
+  }
+}
+
+/** This browser is not signed in, or the server has no account yet. */
+function turnAway(at, message) {
+  if (index) { // opened from the copy
+    restart(explain({ code: 'unauthorized' }));
+    return;
+  }
+  app.stored = at.copy;
+  if (at.initialized) loginScreen(app, message);
+  else setupScreen(app);
+}
+
+/** Waits until the server has accepted this browser, and asks again if it did not answer. */
+async function admitted() {
+  const mine = worker;
+  const at = await mine.server.catch(() => {
+    mine.server = app.vault.call('contact');
+    return mine.server;
+  });
+  if (at.signed_in) return;
+  if (mine === worker) turnAway(at, explain({ code: 'unauthorized' }));
+  throw new VaultError({ code: 'reset', message: 'not signed in' });
+}
+
+/** Leaves whatever is open, and starts from the beginning. */
+function restart(message) {
+  close();
+  if (app.detached) history.replaceState(null, '', '#/'); // the server may not have that item
+  app.detached = false;
+  app.vault.reset();
+  start(message);
 }
 
 start();

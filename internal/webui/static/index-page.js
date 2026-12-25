@@ -37,11 +37,11 @@ export function createIndex(app) {
   const filters = h('div', { class: 'filters', role: 'group', 'aria-label': 'Saring daftar' });
   const list = h('ol', { class: 'entries' });
   const message = h('div', { class: 'empty' });
-  const alert = h('div', { class: 'alert', hidden: true });
+  const alerts = h('div', { class: 'alerts' });
   const foot = h('p', { class: 'foot' });
   const tabs = h('nav', { class: 'tabs', 'aria-label': 'Indeks huruf' });
   const page = h('section', { class: 'page index', 'aria-label': 'Daftar item', onscroll: markTab },
-    h('h1', { class: 'offscreen' }, 'Daftar item'), filters, alert, message, list, foot);
+    h('h1', { class: 'offscreen' }, 'Daftar item'), filters, alerts, message, list, foot);
 
   // Up and down move through the list like a menu.
   list.addEventListener('keydown', (event) => {
@@ -110,28 +110,30 @@ export function createIndex(app) {
     message.replaceChildren(...(rows.length ? [] : emptyMessage()));
     foot.replaceChildren(
       app.broken ? h('strong', {}, `${app.broken} item tidak bisa dibuka karena datanya rusak atau diubah. `) : '',
-      `Tersinkron ${formatTime(app.syncedAt)}. `,
-      h('button', { type: 'button', class: 'quiet', onclick: () => app.refresh(true) }, 'Sinkronkan'));
+      ...(app.detached ? [`Salinan dari ${formatTime(app.syncedAt)}.`] : [`Tersinkron ${formatTime(app.syncedAt)}. `,
+        h('button', { type: 'button', class: 'quiet', onclick: () => app.refresh(true) }, 'Sinkronkan')]));
     const letters = [...new Set(rows.map((r) => r.letter))];
     tabs.replaceChildren(...(letters.length < 2 ? [] : letters).map((letter) => h('button', {
       type: 'button', 'data-letter': letter, 'aria-label': `Ke huruf ${letter}`,
       onclick() { list.children[rows.findIndex((r) => r.letter === letter)].scrollIntoView({ block: 'start' }); },
     }, letter)));
-    renderBackup();
+    renderAlerts();
     select(app.route?.id);
     markTab();
   }
 
   /**
-   * Warns when backups fail, because nobody goes to look for that. Without a copy outside
-   * the server there is a quieter reminder below the list, once there is something to lose.
+   * Warns when backups fail or the server has lost something, because nobody goes to look
+   * for that. Without a backup outside the server there is a quieter reminder below the
+   * list, once there is something to lose.
    */
-  function renderBackup() {
+  function renderAlerts() {
     const { backup } = app;
-    alert.hidden = !backup?.problem;
-    alert.replaceChildren(...(backup?.problem ? [
-      h('span', {}, backup.problem_since ? `Backup gagal sejak ${formatDay(backup.problem_since)}.` : 'Backup belum berjalan.'),
-      h('a', { class: 'quiet', href: '#/account/backup' }, 'Periksa')] : []));
+    const alert = (text, href) => h('div', { class: 'alert' }, h('span', {}, text), h('a', { class: 'quiet', href }, 'Periksa'));
+    alerts.replaceChildren(...[
+      !app.detached && app.stored?.missing && alert(`${app.stored.missing} item di perangkat ini tidak ada di server.`, '#/account/offline'),
+      backup?.problem && alert(backup.problem_since ? `Backup gagal sejak ${formatDay(backup.problem_since)}.` : 'Backup belum berjalan.', '#/account/backup'),
+    ].filter(Boolean));
     foot.querySelector('.reminder')?.remove();
     if (backup && !backup.problem && !backup.drive.connected && app.items.length) {
       foot.append(h('span', { class: 'reminder' }, 'Backup hanya ada di server ini. ', h('a', { class: 'quiet', href: '#/account/backup' }, 'Atur')));
@@ -156,5 +158,5 @@ export function createIndex(app) {
     }
   }
 
-  return { search, page, tabs, render, renderBackup, select };
+  return { search, page, tabs, render, renderAlerts, select };
 }

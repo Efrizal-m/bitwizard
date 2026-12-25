@@ -3,10 +3,11 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"syscall/js"
 	"time"
+
+	"github.com/Efrizal-m/bitwizard/internal/promise"
 )
 
 // API sends requests through the browser's fetch.
@@ -36,6 +37,12 @@ func NewExtensionAPI(server string) (*API, error) {
 func (a *API) cookieSession() bool { return a.cookies }
 
 func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
+	if limit < time.Millisecond {
+		return &UnreachableError{Err: context.DeadlineExceeded}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -58,17 +65,17 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 		opts["body"] = string(raw)
 		headers["Content-Type"] = "application/json"
 	}
-	resp, err := await(js.Global().Call("fetch", a.BaseURL+path, opts))
+	resp, err := promise.Await(js.Global().Call("fetch", a.BaseURL+path, opts))
 	if err != nil {
 		return &UnreachableError{Err: err}
 	}
-	text, err := await(resp.Call("text"))
+	text, err := promise.Await(resp.Call("text"))
 	if err != nil {
 		return &UnreachableError{Err: err}
 	}
 	body := []byte(text.String())
 	if status := resp.Get("status").Int(); status >= 400 {
-		return decodeError(status, resp.Get("statusText").String(), body)
+		return decodeError(status, body)
 	}
 	if out == nil {
 		return nil
@@ -85,7 +92,7 @@ func getText(ctx context.Context, limit time.Duration, url string, headers map[s
 	for name, value := range headers {
 		plain[name] = value
 	}
-	resp, err := await(js.Global().Call("fetch", url, map[string]any{
+	resp, err := promise.Await(js.Global().Call("fetch", url, map[string]any{
 		"credentials": "omit", "referrerPolicy": "no-referrer", "cache": "no-store", "redirect": "error", "headers": plain,
 		"signal": js.Global().Get("AbortSignal").Call("timeout", limit.Milliseconds()),
 	}))
@@ -95,32 +102,9 @@ func getText(ctx context.Context, limit time.Duration, url string, headers map[s
 	if !resp.Get("ok").Bool() {
 		return "", fmt.Errorf("status %d", resp.Get("status").Int())
 	}
-	text, err := await(resp.Call("text"))
+	text, err := promise.Await(resp.Call("text"))
 	if err != nil {
 		return "", err
 	}
 	return text.String(), nil
-}
-
-// await blocks the calling goroutine until a promise settles. It must not be called
-// from a JavaScript callback, where it would deadlock the event loop.
-func await(promise js.Value) (js.Value, error) {
-	type result struct {
-		v   js.Value
-		err error
-	}
-	done := make(chan result, 1)
-	resolve := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		done <- result{v: args[0]}
-		return nil
-	})
-	defer resolve.Release()
-	reject := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		done <- result{err: errors.New(js.Global().Get("String").Invoke(args[0]).String())}
-		return nil
-	})
-	defer reject.Release()
-	promise.Call("then", resolve, reject)
-	r := <-done
-	return r.v, r.err
 }

@@ -124,7 +124,8 @@ Setelah akun dibuat, dua hal lagi sebaiknya langsung disiapkan:
 ## Kembali ke versi sebelumnya
 
 Versi lama tidak bisa membuka database yang sudah diperbarui oleh versi baru, jadi keduanya dikembalikan
-bersama-sama. Perubahan yang dibuat setelah upgrade ikut hilang.
+bersama-sama. Perubahan yang dibuat setelah upgrade ikut hilang dari server. Kalau ada perangkat yang memakai akses
+offline, ekspor dulu dari sana sebelum perangkat itu tersambung lagi.
 
 ```sh
 ls /var/backups/bitwizard                       # pilih salinan dari sebelum upgrade
