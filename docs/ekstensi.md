@@ -70,6 +70,8 @@ Alamatnya harus `https://`, misalnya dari [Tailscale](akses-hp.md). Lewat terowo
   menawarkan untuk menyimpannya. Kalau mau ditawari sendiri sesudah masuk, nyalakan di Setelan.
 - **Akun baru.** Di formulir pendaftaran, buka popup, pilih **Buat login baru**, lalu **Simpan dan isi**.
   Password acaknya langsung terisi, juga di kolom ulangi password.
+- **Password yang diganti.** Kalau password yang kamu ketik berbeda dari yang tersimpan, popup menawarkan untuk
+  memperbaruinya. Yang sebelumnya pindah ke "Password lama" di item itu. Dari sana ia bisa dipakai lagi.
 - **Mencari.** Buka popup lalu langsung mengetik. Pencarian mencakup seluruh vault.
 
 Ekstensi tidak pernah menekan tombol masuk sendiri. Pintasannya bisa diganti lewat Setelan.
@@ -119,9 +121,8 @@ menyembunyikan menunya dan membuat pengguna mengkliknya tanpa sadar.
 - Formulir masuk di dalam bingkai milik situs lain, seperti jendela masuk Apple yang ditanam di situs
   lain, tidak bisa diisi. Salin dari popup.
 - Bagian vault yang belum ada di ekstensi: mengubah item selain password dan alamatnya, catatan baru,
-  sampah, impor, dan ekspor. Popup punya tautan ke web vault untuk itu.
-- Password lama tidak disimpan saat diganti lewat popup, karena riwayat password belum ada. Karena itu
-  popup selalu bertanya dulu.
+  sampah, kesehatan password, impor, dan ekspor. Popup punya tautan ke web vault untuk itu.
+- Versi sebelum 0.5.0 belum mengenal password lama, dan membuangnya dari sebuah item ketika mengubah item itu.
 - Passkey tidak didukung.
 - Belum tersedia untuk browser HP. Di HP, pakai web vault.
 

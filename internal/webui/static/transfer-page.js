@@ -70,7 +70,8 @@ export function importPage(app) {
       h('p', { class: 'result', role: 'status' }, `${done} item sudah masuk ke vault.`),
       source === 'bitwizard' ? '' : h('p', { class: 'warning' },
         `${name} berisi semua password itu tanpa enkripsi. Setelah kamu memeriksa hasilnya, hapus file itu dari perangkat ini, juga dari tempat sampahnya.`),
-      h('div', { class: 'actions' }, h('a', { class: 'solid', href: '#/' }, 'Lihat daftar')));
+      h('div', { class: 'actions' }, h('a', { class: 'solid', href: '#/' }, 'Lihat daftar'),
+        h('a', { class: 'plain', href: '#/account/health' }, 'Periksa kesehatan password')));
   }
 
   file.input.addEventListener('change', async () => {

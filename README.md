@@ -15,6 +15,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
+| M5 | Riwayat password dan kesehatan password. Menyusul: cache offline, notifikasi, passkey | Berjalan |
 
 Yang sudah berjalan:
 
@@ -36,6 +37,9 @@ Yang sudah berjalan:
 - Ekstensi browser yang mengisi login dengan satu pintasan, termasuk di halaman masuk yang bertahap,
   menyimpan login baru, membuat password, dan tetap berfungsi saat server tidak terjangkau.
 - Kode verifikasi enam angka untuk akun yang secret TOTP-nya tersimpan, di web vault, ekstensi, dan CLI.
+- Lima password terakhir setiap item tetap tersimpan, dan bisa dipakai lagi.
+- Laporan kesehatan password: mana yang mudah ditebak dan mana yang dipakai di lebih dari satu situs. Kalau
+  kamu memintanya, juga mana yang pernah bocor menurut Have I Been Pwned, tanpa mengirim password-nya.
 
 ## Cara kerja keamanannya
 
@@ -98,7 +102,7 @@ bila jalurnya sudah dilindungi, misalnya oleh VPN.
 ```sh
 make test          # semua test
 make test-race     # dengan race detector
-make test-wasm     # kripto dan pencocokan alamat sebagai WebAssembly, dijalankan dengan Node.js
+make test-wasm     # kripto, pencocokan alamat, dan kekuatan password sebagai WebAssembly, dengan Node.js
 make build && bash deploy/smoke.sh bin   # alur lengkap dengan binary sungguhan
 cd e2e && npm ci && npx playwright test  # web vault di browser sungguhan
 ```
@@ -127,6 +131,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 | `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI, web vault, dan ekstensi |
 | `internal/bridge` | Penghubung antara halaman JavaScript dan inti WebAssembly |
 | `internal/site`, `internal/fill` | Mencocokkan alamat halaman dengan login yang tersimpan |
+| `internal/strength`, `internal/words` | Menilai apakah sebuah password mudah ditebak, dan daftar kata untuk passphrase |
 | `internal/webui` | Halaman web vault dan penyajiannya |
 | `e2e` | Tes browser dengan Playwright |
 | `tools/extension` | Mengemas ekstensi untuk setiap browser |
@@ -136,7 +141,6 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 ## Batasan saat ini
 
 - Web vault butuh koneksi ke server. CLI dan ekstensi bisa membaca saat server mati.
-- Password lama tidak disimpan saat diganti.
 - Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
 - Kegagalan backup diberitahukan di dalam aplikasi, belum lewat email atau notifikasi.
 - Passkey tidak bisa diimpor atau disimpan.
@@ -145,4 +149,4 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
   hanya memakai `database/sql`, jadi driver bisa diganti tanpa mengubah logika.
 - Batasan kriptografi tercatat di bagian akhir [docs/crypto-spec.md](docs/crypto-spec.md).
 
-Font, daftar kata, dan daftar domain dari pihak lain tercantum di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Font, daftar kata, daftar password umum, dan daftar domain dari pihak lain tercantum di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

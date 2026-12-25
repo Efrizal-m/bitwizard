@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"syscall/js"
 	"time"
 )
@@ -73,6 +74,32 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 		return nil
 	}
 	return json.Unmarshal(body, out)
+}
+
+// getText fetches a text from another server, without telling it more than it must know.
+func getText(ctx context.Context, limit time.Duration, url string, headers map[string]string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	plain := map[string]any{}
+	for name, value := range headers {
+		plain[name] = value
+	}
+	resp, err := await(js.Global().Call("fetch", url, map[string]any{
+		"credentials": "omit", "referrerPolicy": "no-referrer", "cache": "no-store", "redirect": "error", "headers": plain,
+		"signal": js.Global().Get("AbortSignal").Call("timeout", limit.Milliseconds()),
+	}))
+	if err != nil {
+		return "", err
+	}
+	if !resp.Get("ok").Bool() {
+		return "", fmt.Errorf("status %d", resp.Get("status").Int())
+	}
+	text, err := await(resp.Call("text"))
+	if err != nil {
+		return "", err
+	}
+	return text.String(), nil
 }
 
 // await blocks the calling goroutine until a promise settles. It must not be called

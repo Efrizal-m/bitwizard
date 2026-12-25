@@ -3,7 +3,7 @@
 import { h, busy, field } from './dom.js';
 import { form, passwordField } from './forms.js';
 import { generator } from './generator.js';
-import { itemLines } from './item-page.js';
+import { itemLines } from './item-lines.js';
 import { ask, say } from './link.js';
 import { codeNow, liveCode } from './live-code.js';
 import { copyButton } from './secrets.js';

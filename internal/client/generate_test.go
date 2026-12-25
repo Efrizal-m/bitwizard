@@ -3,6 +3,8 @@ package client
 import (
 	"strings"
 	"testing"
+
+	"github.com/Efrizal-m/bitwizard/internal/words"
 )
 
 func TestGeneratePassword(t *testing.T) {
@@ -34,7 +36,7 @@ func TestGeneratePassword(t *testing.T) {
 }
 
 func TestGeneratePassphrase(t *testing.T) {
-	list := words()
+	list := words.EFF()
 	if len(list) != 7772 {
 		t.Fatalf("word list has %d usable entries, want 7772", len(list))
 	}
@@ -77,8 +79,9 @@ func TestGeneratePassphrase(t *testing.T) {
 }
 
 func TestCheckMasterPassword(t *testing.T) {
-	for _, weak := range []string{"", "pendek", "sebelas-ch", "aaaaaaaaaaaaaaaa", "abababababababab"} {
-		if CheckMasterPassword(weak) == nil {
+	for _, weak := range []string{"", "pendek", "sebelas-ch", "aaaaaaaaaaaaaaaa", "abababababababab", "aabcbacbbaac",
+		"password1234", "Bismillah123!", "Jakarta@2024", "wuragil.kencana90"} {
+		if CheckMasterPassword(weak, "wuragil.kencana@example.com") == nil {
 			t.Errorf("accepted %q", weak)
 		}
 	}

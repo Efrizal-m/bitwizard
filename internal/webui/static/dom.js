@@ -1,7 +1,7 @@
 // Helpers for building the page. Strings always become text nodes, never markup, so
 // nothing stored in the vault can turn into HTML.
 
-const properties = new Set(['value', 'checked', 'disabled', 'open', 'hidden']);
+const properties = new Set(['value', 'checked', 'disabled', 'open', 'hidden', 'max']);
 
 /** Creates an element: h('p', { class: 'x', onclick: fn }, 'text', otherElement). */
 export function h(tag, props = {}, ...children) {

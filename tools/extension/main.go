@@ -25,7 +25,7 @@ import (
 
 // Files of the web vault that the extension uses as they are.
 var shared = []string{
-	"device.js", "dom.js", "former-passwords.js", "forms.js", "generator.js", "item-page.js", "live-code.js", "messages.js", "secrets.js",
+	"device.js", "dom.js", "former-passwords.js", "forms.js", "generator.js", "item-lines.js", "live-code.js", "messages.js", "secrets.js",
 	"style.css", "icon.svg", "fonts/atkinson-next.woff2", "fonts/atkinson-mono.woff2", "fonts/OFL.txt",
 }
 

@@ -88,9 +88,14 @@ diabaikan, jadi klien tidak perlu menyimpan penghitung.
 ## Isi item
 
 Plaintext sebuah item adalah satu dokumen JSON yang berisi semua datanya: nama, username, password,
-URL, catatan, secret TOTP, field kustom, tag, dan penanda favorit. Sebelum dienkripsi, dokumen
+URL, catatan, secret TOTP, field kustom, tag, penanda favorit, dan paling banyak lima password lama
+beserta waktu digantinya. Sebelum dienkripsi, dokumen
 ditambah spasi di belakang sampai panjangnya kelipatan 256 byte. Parser JSON mengabaikan spasi
 itu, dan server hanya bisa melihat ukuran kasar item.
+
+Field `v` adalah versi dokumen. Klien menolak versi yang tidak dikenalnya. Field baru yang boleh diabaikan
+klien lama ditambahkan tanpa menaikkan versi, dan klien yang mengubah sebuah item wajib mempertahankan field
+yang tidak dikenalnya.
 
 Yang terlihat oleh server untuk setiap item hanyalah ID, nomor revisi, waktu dibuat, diubah, dan
 dihapus, serta ukuran envelope.
@@ -165,6 +170,17 @@ Tiga hal harus bisa dibaca lagi oleh server: secret verifikasi dua langkah, kunc
 Google Drive. Ketiganya disimpan di database dalam envelope, dengan kunci acak 32 byte dari file terpisah
 (`server.key`). Salinan database saja tidak membocorkannya. Orang yang menguasai server bisa membaca
 keduanya, tetapi tetap tidak bisa membuka vault.
+
+## Pemeriksaan kebocoran
+
+Atas permintaan pengguna, klien bisa menanyakan ke Have I Been Pwned apakah sebuah password pernah bocor.
+Yang dikirim adalah lima digit heksadesimal pertama (20 bit) dari SHA-1 password itu, dengan header
+`Add-Padding: true` supaya ukuran jawabannya tidak membocorkan pertanyaannya. Jawabannya memuat sisa hash dari
+semua password bocor yang berawalan sama, dan dicocokkan di klien. Urutan pertanyaannya diacak. SHA-1 di sini
+bukan pengaman, melainkan cara layanan itu menamai password.
+
+Permintaan ini dikirim klien langsung, tidak lewat server BitWizard. Kalau lewat server, server yang diretas akan
+mengetahui 20 bit dari hash setiap password.
 
 ## Test vector
 

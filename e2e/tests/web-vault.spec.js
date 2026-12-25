@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, formerPasswords, totp, email, master } from './helpers.js';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, formerPasswords, leakService, totp, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
   await visit(page, server);
@@ -207,6 +207,86 @@ test('keeps former passwords until they are wanted again, or not any more', asyn
   expect(await revealed(page)).toBe('sandi-2');
   await server.cli('sync');
   expect(await server.cli('history', 'Email')).toBe('Email has no former passwords.');
+});
+
+test('finds passwords that are weak, reused or leaked', async ({ page, server }) => {
+  const service = await leakService(page, { password1: 2413945, 'sudah-lama-diganti': 5 });
+  await createAccount(page, server);
+  const line = page.getByRole('region', { name: 'Isi' }).getByRole('link', { name: 'Kesehatan password' });
+  const toAccount = () => page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Akun' }).click();
+  await toAccount();
+  await expect(line).toContainText('Belum ada password');
+  const shared = 'vT7q-Lm2xRb!9';
+  await addLogin(page, { name: 'Bagus', password: 'gelas-langit-sepeda-kopi', site: 'bagus.example' });
+  await expect(page.locator('.remarks')).toBeHidden();
+  await addLogin(page, { name: 'Kompas', username: 'budi', password: 'kompas2024', site: 'kompas.id' });
+  await expect(page.locator('.remarks')).toHaveText('Mudah ditebak. Dibuat dari nama situs atau username.');
+  await addLogin(page, { name: 'Toko A', password: shared, site: 'toko-a.example' });
+  await addLogin(page, { name: 'Toko B', password: shared, site: 'toko-b.example' });
+  await expect(page.locator('.remarks')).toHaveText('Dipakai juga di Toko A.');
+  await page.locator('.remarks').getByRole('link', { name: 'Toko A' }).click();
+  await expect(page.locator('.remarks')).toHaveText('Dipakai juga di Toko B.');
+  await addLogin(page, { name: 'Umum', password: 'password1' });
+  await toAccount();
+  await expect(line).toContainText('4 perlu diganti');
+  await line.click();
+
+  const leaf = page.getByRole('region', { name: 'Isi' });
+  await expect(leaf.getByText('4 dari 5 password sebaiknya diganti.')).toBeVisible();
+  await expect(leaf.getByRole('listitem').filter({ hasText: 'Kompas' })).toContainText('Dibuat dari nama situs atau username');
+  await expect(leaf.locator('.shared').getByRole('link')).toHaveText(['Toko A', 'Toko B']);
+  await expect(leaf.getByText('Bagus')).toHaveCount(0);
+
+  // Nothing leaves before the user wants it, and then only the start of a hash.
+  expect(service.asked).toEqual([]);
+  service.down = true;
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(leaf.getByRole('alert')).toHaveText('haveibeenpwned.com tidak bisa dihubungi. Periksa koneksi internet, lalu coba lagi.');
+  service.down = false;
+  service.asked.length = 0;
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(leaf.getByRole('listitem').filter({ hasText: 'Ditemukan 2.413.945 kali' })).toContainText('Umum');
+  await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toHaveCount(0);
+  expect(service.asked).toHaveLength(4); // two of the five are the same
+  for (const { url, headers } of service.asked) {
+    expect(url).toMatch(/^https:\/\/api\.pwnedpasswords\.com\/range\/[0-9A-F]{5}$/);
+    expect(headers).toMatchObject({ 'add-padding': 'true' });
+    for (const name of ['cookie', 'authorization', 'referer']) expect(headers).not.toHaveProperty(name);
+  }
+
+  // A changed password has not been compared yet.
+  await leaf.getByRole('link', { name: 'Umum' }).last().click();
+  await expect(page.locator('.remarks')).toContainText('Termasuk password yang paling sering dipakai orang.');
+  await expect(page.locator('.remarks')).toContainText('Pernah bocor. Ditemukan 2.413.945 kali.');
+  await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+  await page.getByLabel('Password', { exact: true }).fill('x-Kp4!wRz8@tq');
+  await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+  await expect(page.locator('.past')).toBeVisible();
+  await expect(page.locator('.remarks')).toBeHidden();
+  await openAccount(page, 'Kesehatan password');
+  await expect(leaf.getByText('3 dari 5 password sebaiknya diganti.')).toBeVisible();
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await expect(leaf.getByText('Tidak ada password-mu yang ditemukan di daftar kebocoran.')).toBeVisible();
+  expect(service.asked).toHaveLength(5);
+
+  // Locking forgets the answers.
+  await page.getByRole('button', { name: 'Kunci', exact: true }).click();
+  await unlock(page);
+  await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+});
+
+test('only the worker can reach the service for leaked passwords, and nothing else', async ({ server, context }) => {
+  const page = await context.newPage(); // not watched, because the browser complains about what it blocks
+  await page.route('https://*.pwnedpasswords.com/**', (route) => route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, body: 'ada' }));
+  await visit(page, server);
+  await expect(page.getByLabel('Token setup')).toBeVisible();
+  const ask = (url) => fetch(url).then((answer) => answer.text(), () => 'tidak bisa');
+  const range = 'https://api.pwnedpasswords.com/range/00000';
+  expect(await page.evaluate(ask, range)).toBe('tidak bisa');
+  const [worker] = page.workers();
+  expect(await worker.evaluate(ask, range)).toBe('ada');
+  expect(await worker.evaluate(ask, 'https://api.pwnedpasswords.com/lain')).toBe('tidak bisa');
+  expect(await worker.evaluate(ask, 'https://www.pwnedpasswords.com/range/00000')).toBe('tidak bisa');
 });
 
 test('locks itself after fifteen idle minutes', async ({ page, server }) => {

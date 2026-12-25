@@ -11,6 +11,7 @@ import { itemPage } from './item-page.js';
 import { formPage } from './form-page.js';
 import { generatorPage } from './generator.js';
 import { accountPage, devicesPage, passwordPage } from './account-page.js';
+import { healthPage } from './health.js';
 import { twoFactorPage } from './two-factor-page.js';
 import { backupPage } from './backup-page.js';
 import { exportPage, importPage } from './transfer-page.js';
@@ -300,7 +301,7 @@ addEventListener('pageshow', (event) => { if (event.persisted) location.reload()
 // ---- routes ----
 
 const accountPages = {
-  '2fa': twoFactorPage, backup: backupPage, import: importPage, export: exportPage, devices: devicesPage, password: passwordPage,
+  health: healthPage, '2fa': twoFactorPage, backup: backupPage, import: importPage, export: exportPage, devices: devicesPage, password: passwordPage,
 };
 
 function parseRoute() {

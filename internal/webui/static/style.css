@@ -335,6 +335,18 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 .contents .state { color: var(--ink-soft); }
 .contents .state.bad { color: var(--danger); font-weight: 600; }
 
+.contents .who { display: grid; min-width: 0; }
+
+/* Items with the same password are held together by a bracket. */
+.shared { position: relative; padding-left: 1.5rem; }
+.shared::before { content: ""; position: absolute; left: 0; top: 0.5rem; bottom: 0.5rem; width: 0.625rem; border: 2px solid var(--margin); border-right: 0; border-radius: 0.625rem 0 0 0.625rem; }
+
+/* What is wrong with a password is written below it, in the colour of corrections. */
+.remarks { flex: 1 0 100%; padding-bottom: 0.625rem; font-size: 0.9375rem; line-height: 1.45; color: var(--danger); }
+.remarks a { color: inherit; text-underline-offset: 0.2em; }
+
+progress { width: 100%; max-width: 30rem; height: 0.5rem; accent-color: var(--pen); }
+
 .part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .part:empty { display: none; }
 .part > p, .facts li { max-width: 60ch; }

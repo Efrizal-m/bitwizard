@@ -2,18 +2,20 @@ package client
 
 import (
 	"crypto/rand"
-	_ "embed"
 	"errors"
 	"math/big"
 	"strings"
-	"sync"
 	"unicode/utf8"
+
+	"github.com/Efrizal-m/bitwizard/internal/strength"
+	"github.com/Efrizal-m/bitwizard/internal/words"
 )
 
-// CheckMasterPassword applies a minimum bar to a new master password. It is a floor,
-// not a strength meter: the vault is only as strong as this password, so a long
-// passphrase of several random words is the right choice.
-func CheckMasterPassword(password string) error {
+// CheckMasterPassword applies a minimum bar to a new master password, or to the password
+// of an export. about are words that somebody who attacks it would try, such as the
+// account's email address. It is a floor, not a strength meter: the vault is only as
+// strong as this password, so a passphrase of several random words is the right choice.
+func CheckMasterPassword(password string, about ...string) error {
 	distinct := map[rune]bool{}
 	for _, r := range password {
 		distinct[r] = true
@@ -23,6 +25,8 @@ func CheckMasterPassword(password string) error {
 		return errors.New("master password must be at least 12 characters; a passphrase of four or more random words is better")
 	case len(distinct) < 6:
 		return errors.New("master password repeats too few distinct characters")
+	case strength.Weakness(password, strength.Personals(about...)) != "":
+		return errors.New("master password is easy to guess; use a passphrase of four or more random words")
 	}
 	return nil
 }
@@ -83,24 +87,6 @@ func GeneratePassword(o GenOptions) (string, error) {
 	}
 }
 
-// eff_large_wordlist.txt is the EFF's large word list for passphrases, sorted. See
-// THIRD_PARTY_NOTICES.md for its licence.
-//
-//go:embed eff_large_wordlist.txt
-var effLargeWordlist string
-
-// words is the list to draw from. The four entries that contain a hyphen are left out
-// so that a hyphen can separate the words without ambiguity.
-var words = sync.OnceValue(func() []string {
-	var out []string
-	for _, w := range strings.Fields(effLargeWordlist) {
-		if !strings.Contains(w, "-") {
-			out = append(out, w)
-		}
-	}
-	return out
-})
-
 // Bounds and default for the number of words in a passphrase. Each word adds about
 // 12.9 bits, so five random words are worth roughly 64 bits.
 const (
@@ -115,7 +101,7 @@ func GeneratePassphrase(n int) (string, error) {
 	if n < MinWords || n > MaxWords {
 		return "", errors.New("a passphrase has between 4 and 12 words")
 	}
-	list := words()
+	list := words.EFF()
 	size := big.NewInt(int64(len(list)))
 	out := make([]string, n)
 	for i := range out {

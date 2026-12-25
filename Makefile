@@ -30,11 +30,11 @@ test:
 test-race:
 	$(GO) test -race ./...
 
-# The crypto core and the comparison of web addresses must behave identically in the
-# browser. This runs their tests as WebAssembly under Node.js. The environment is trimmed because Go's wasm runner
-# refuses to start when the environment is very large.
+# The crypto core, the comparison of web addresses and the strength of passwords must come
+# out the same in the browser. This runs their tests as WebAssembly under Node.js. The
+# environment is trimmed because Go's wasm runner refuses to start when it is very large.
 test-wasm:
-	env -i HOME="$(HOME)" PATH="$(PATH):$(WASM_EXEC)" GOOS=js GOARCH=wasm $(GO) test ./internal/vaultcrypto/ ./internal/site/
+	env -i HOME="$(HOME)" PATH="$(PATH):$(WASM_EXEC)" GOOS=js GOARCH=wasm $(GO) test ./internal/vaultcrypto/ ./internal/site/ ./internal/strength/
 
 vet:
 	$(GO) vet ./...

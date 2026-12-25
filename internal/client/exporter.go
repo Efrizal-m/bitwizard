@@ -20,7 +20,7 @@ type Export struct {
 
 // Export writes the vault to a file that password opens.
 func (v *Vault) Export(password string) (*Export, error) {
-	if err := CheckMasterPassword(password); err != nil {
+	if err := CheckMasterPassword(password, v.State.Email); err != nil {
 		return nil, err
 	}
 	entries, out, err := v.toExport()

@@ -1,5 +1,5 @@
 import { spawn, execFile, execFileSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
@@ -157,8 +157,10 @@ export function watch(page, server) {
     complaints.push(`console: ${text}`);
   });
   page.on('request', (request) => {
-    // Saving a file goes through an address inside the browser.
-    if (!request.url().startsWith(`${server.url}/`) && !request.url().startsWith(`blob:${server.url}/`)) complaints.push(`request to ${request.url()}`);
+    // Saving a file goes through an address inside the browser. Asking about leaked
+    // passwords is the only thing that goes elsewhere, and the user starts it.
+    const allowed = [`${server.url}/`, `blob:${server.url}/`, page.leaksAllowed && 'https://api.pwnedpasswords.com/range/'];
+    if (!allowed.some((start) => start && request.url().startsWith(start))) complaints.push(`request to ${request.url()}`);
   });
   return complaints;
 }
@@ -234,6 +236,32 @@ export async function openAccount(page, part) {
 }
 
 const unsquared = (squares) => squares.innerText().then((text) => text.replace(/\s/g, ''));
+
+/**
+ * Stands in for Have I Been Pwned, which knows these passwords. Returns the paths that
+ * were asked for, and a way to break the service.
+ */
+export async function leakService(page, leaked) {
+  const service = { asked: [], down: false };
+  page.leaksAllowed = true; // see watch
+  await page.route('https://api.pwnedpasswords.com/**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') { // the browser asks whether it may send the header
+      await route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'Add-Padding' } });
+      return;
+    }
+    const prefix = new URL(request.url()).pathname.replace('/range/', '');
+    service.asked.push({ url: request.url(), headers: await request.allHeaders() });
+    if (service.down) {
+      await route.abort();
+      return;
+    }
+    const lines = Object.entries(leaked).map(([password, count]) => [createHash('sha1').update(password).digest('hex').toUpperCase(), count])
+      .filter(([hash]) => hash.startsWith(prefix)).map(([hash, count]) => `${hash.slice(5)}:${count}`);
+    await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: [`${'0'.repeat(35)}:0`, ...lines].join('\r\n') });
+  });
+  return service;
+}
 
 /** The revealed password as plain text. */
 export async function revealed(page) {

@@ -104,6 +104,10 @@ type Vault struct {
 	// fresh holds the keys derived when the vault was opened, until the next sync has
 	// told whether the server needs the one for backups.
 	fresh *vaultcrypto.MasterKeys
+	// report is what health has found, until something changes. leaks holds the answers of
+	// the leak service since the vault was opened.
+	report *Health
+	leaks  map[digest]int
 }
 
 // Login authenticates and returns an unlocked vault with an empty local cache. If the
@@ -207,7 +211,7 @@ func (v *Vault) Unlocked() bool { return v.key != nil }
 // Lock forgets the keys.
 func (v *Vault) Lock() {
 	vaultcrypto.Zero(v.key)
-	v.key = nil
+	v.key, v.report, v.leaks = nil, nil, nil
 	v.forgetFresh()
 }
 
@@ -293,7 +297,7 @@ func (p *Pull) fetch(ctx context.Context, since int64) (*api.SyncResponse, error
 // Apply takes the changes over and reports how many items changed.
 func (v *Vault) Apply(c *Changes) int {
 	if c.rebuild {
-		v.State.Items = map[string]api.Item{}
+		v.State.Items, v.report = map[string]api.Item{}, nil
 	}
 	for _, it := range c.res.Items {
 		v.merge(it)
@@ -306,6 +310,7 @@ func (v *Vault) Apply(c *Changes) int {
 }
 
 func (v *Vault) merge(it api.Item) {
+	v.report = nil
 	if it.Purged {
 		delete(v.State.Items, it.ID)
 		return

@@ -51,6 +51,8 @@ Vault
              or forget them                REF --forget
   rm         move an item to the trash     REF [--purge]
   restore    take an item out of the trash REF
+  health     find weak, reused or leaked   [--leaks] [--json]
+             passwords
   sync       fetch changes from the server
   generate   print a random password       [--length N] [--no-symbols] [--no-digits]
                                            [--words N] for a passphrase instead
@@ -92,7 +94,7 @@ func run(args []string) error {
 	commands := map[string]func(context.Context, []string) error{
 		"setup": cmdSetup, "login": cmdLogin, "logout": cmdLogout, "passwd": cmdPasswd,
 		"sessions": cmdSessions, "audit": cmdAudit, "status": cmdStatus, "list": cmdList,
-		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "rm": cmdRemove, "restore": cmdRestore,
+		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "health": cmdHealth, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
 		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
 	}
@@ -194,7 +196,7 @@ func masterPassword() (string, error) {
 	return pw, nil
 }
 
-func newMasterPassword(envVar string) (string, error) {
+func newMasterPassword(envVar, email string) (string, error) {
 	pw := os.Getenv(envVar)
 	if pw == "" {
 		first, err := readSecret("New master password: ")
@@ -210,7 +212,7 @@ func newMasterPassword(envVar string) (string, error) {
 		}
 		pw = first
 	}
-	return pw, client.CheckMasterPassword(pw)
+	return pw, client.CheckMasterPassword(pw, email)
 }
 
 // session is an unlocked vault plus where its state lives on disk.
@@ -305,7 +307,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	pw, err := newMasterPassword("BWZ_PASSWORD")
+	pw, err := newMasterPassword("BWZ_PASSWORD", *email)
 	if err != nil {
 		return err
 	}
@@ -400,7 +402,7 @@ func cmdPasswd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	next, err := newMasterPassword("BWZ_NEW_PASSWORD")
+	next, err := newMasterPassword("BWZ_NEW_PASSWORD", s.v.State.Email)
 	if err != nil {
 		return err
 	}
