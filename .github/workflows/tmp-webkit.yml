@@ -25,7 +25,8 @@ jobs:
           npx playwright install --with-deps webkit
       - working-directory: e2e
         run: |
-          npx playwright test --config tmp-loop.config.js > loop.log 2>&1 || true
-          grep -c '^DONE' loop.log || true
-          for k in recovered plain bare bare-coop; do echo "$k: $(grep -c "^DONE $k " loop.log) visits, $(grep -c "^HANG $k$" loop.log) hangs"; done
-          grep -v '^DONE' loop.log | head -400
+          npx playwright test --config tmp-loop.config.js --workers ${{ matrix.part == 1 && 2 || 5 }} > loop.log 2>&1 || true
+          tail -4 loop.log
+          for k in recovered plain bare bare-coop; do echo "$k: $(grep -cE "DONE $k [0-9]" loop.log) visits, $(grep -cE "HANG $k$" loop.log) hangs"; done
+          grep -oE 'DONE .*' loop.log | sort -k3 -n | tail -3
+          grep -v 'DONE' loop.log | head -500

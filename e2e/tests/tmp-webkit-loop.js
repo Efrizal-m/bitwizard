@@ -9,7 +9,7 @@ const kinds = ['recovered', 'plain', 'bare', 'bare-coop'];
 const file = join(import.meta.dirname, 'files', 'm4-backup.bitwizard');
 const until = Date.now() + 13 * 60_000;
 
-for (let i = 0; i < 700; i++) {
+for (let i = 0; i < 2000; i++) {
   const kind = kinds[i % kinds.length];
   test(`${kind} ${i}`, async ({ page }) => {
     test.skip(Date.now() > until);
