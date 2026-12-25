@@ -1,4 +1,6 @@
-import { test, expect, watch, visit, createAccount, toList, openAccount, enableTwoFactor, passkeyDevice, totp, email, master } from './helpers.js';
+import {
+  test, expect, watch, visit, createAccount, toList, openAccount, enableTwoFactor, passkeyDevice, secureServer, passOn, totp, email, master,
+} from './helpers.js';
 
 // Every sign-in and every check of the master password takes a moment, by design.
 test.beforeEach(({ server }) => {
@@ -267,4 +269,25 @@ test('a request that has waited too long is asked for again', async ({ page, ser
   await button(page, 'Pakai passkey').click();
   await toList(page);
   expect(asked).toBe(2); // once for the new request, and once with the answer
+});
+
+// This is how it is going to be used, through Tailscale Serve.
+test('a passkey over HTTPS, behind a proxy', async ({ server, browser, contextOptions }) => {
+  await server.restart({ BITWIZARD_TRUST_PROXY: '1' });
+  const proxy = await secureServer(passOn(server));
+  const secure = { url: `https://localhost:${proxy.port}`, get token() { return server.token; } };
+  const context = await browser.newContext({ ...contextOptions, ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const complaints = watch(page, secure);
+  await passkeyDevice(page);
+  await createAccount(page, secure);
+  await openAccount(page, PAGE);
+  await makePasskey(page, 'HP');
+  await noteCodes(page);
+  await signOut(page);
+  await submitLogin(page);
+  await toList(page);
+  expect(complaints).toEqual([]);
+  await context.close();
+  proxy.close();
 });
