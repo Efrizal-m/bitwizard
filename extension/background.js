@@ -176,18 +176,23 @@ async function fillByKey({ id: tabId, url }) {
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== 'fill') return;
+  const t0 = performance.now(); const bw = (what) => console.log(`BW ${what} ${Math.round(performance.now() - t0)}`);
+  globalThis.bw = bw; bw('perintah');
   try {
     if (await fillByKey(tab)) return;
   } catch (err) {
     await session.set({ missed: { tabId: tab.id, code: err.code } }); // the popup says why
   }
+  bw('terkunci atau tidak jelas');
   await openPopup(tab);
+  bw('openPopup selesai');
 });
 
 /** Small windows, such as those for signing in with another account, have no toolbar. */
 async function openPopup({ id, url, windowId }) {
   if ((await chrome.windows.get(windowId)).type === 'normal') {
-    await chrome.action.openPopup().catch(() => {}); // it may be open already
+    globalThis.bw?.('jendela biasa');
+    await chrome.action.openPopup().catch((err) => globalThis.bw?.(`openPopup DITOLAK: ${err.message}`)); // it may be open already
   } else {
     await chrome.windows.create({ type: 'popup', width: 400, height: 560, url: `popup.html?${new URLSearchParams({ tab: id, url })}` });
   }

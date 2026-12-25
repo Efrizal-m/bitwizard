@@ -1,0 +1,23 @@
+# Temporary, removed before this branch is merged.
+name: Firefox loop
+on:
+  push:
+    branches: [fix/flaky-tests]
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make build extension
+      - working-directory: e2e
+        run: |
+          npm ci
+          sudo apt-get update -q && sudo apt-get install -y -q openbox xclip xdotool xvfb
+      - working-directory: e2e
+        run: xvfb-run -a -s "-screen 0 1280x900x24" sh -c 'openbox & npx playwright test --config tmp-loop.config.js'
