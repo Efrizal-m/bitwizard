@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "BitWizard",
+  "version": "0.4.0",
+  "description": "Mengisi login dari vault BitWizard di server milikmu sendiri.",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "BitWizard",
+    "default_icon": {
+      "16": "locked-16.png",
+      "32": "locked-32.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "clipboardWrite",
+    "idle",
+    "scripting",
+    "storage",
+    "unlimitedStorage"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "commands": {
+    "fill": {
+      "suggested_key": {
+        "default": "Alt+L"
+      },
+      "description": "Isi login di halaman ini"
+    },
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      }
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+  }
+}

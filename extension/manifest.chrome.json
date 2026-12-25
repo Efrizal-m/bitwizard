@@ -1,0 +1,11 @@
+{
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3QFekQbqz2r7TVk155V7ioj+ObCcIRAlXmOcRRcNFA+eo6DPjxDem+cVeFW7hI0H2FYWSKdQXwkA9hCPkFA2m90pFiCzyKdayZBH7zNldd66Tru9Pekg6wZWGUdkSa+uN/HOgwdmu4IZyyOYJACO5COEjSVurYEV/3a/6hIHuuF61TrM3eEQaHY+SVUshDEVvYtCupO0JGtdvNaR3M5edLdfBjcZVtTbff/psW+yRzUJWrWI8DzR5lOevMb6pawFARRL3dnF2sQaGHKrHfxYlohFxD7t7iXHjSmFtiWCgZfg+LoN8uHLTd9zODtmvJuTz96PuuRP4INA6VEEKberwQIDAQAB",
+  "minimum_chrome_version": "127",
+  "permissions": [
+    "offscreen"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}

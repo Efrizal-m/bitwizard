@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 WASM_EXEC := $(shell $(GO) env GOROOT)/lib/wasm
 
-.PHONY: build web test test-race test-wasm vet vectors release clean
+.PHONY: build web extension test test-race test-wasm vet vectors release clean
 
 build: web
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
@@ -17,21 +17,28 @@ web:
 	rm $(GEN)/vault.wasm
 	cp $(WASM_EXEC)/wasm_exec.js $(GEN)/wasm_exec.js
 
+# The browser extension, as a directory and a zip file for each browser.
+extension:
+	mkdir -p dist
+	GOOS=js GOARCH=wasm $(GO) build -trimpath -ldflags '-s -w' -o dist/extension-core.wasm ./cmd/extension
+	$(GO) run ./tools/extension -core dist/extension-core.wasm -loader $(WASM_EXEC)/wasm_exec.js -out dist/extension
+	rm dist/extension-core.wasm
+
 test:
 	$(GO) test ./...
 
 test-race:
 	$(GO) test -race ./...
 
-# The crypto core must behave identically in the browser. This runs its tests as
-# WebAssembly under Node.js. The environment is trimmed because Go's wasm runner
+# The crypto core and the comparison of web addresses must behave identically in the
+# browser. This runs their tests as WebAssembly under Node.js. The environment is trimmed because Go's wasm runner
 # refuses to start when the environment is very large.
 test-wasm:
-	env -i HOME="$(HOME)" PATH="$(PATH):$(WASM_EXEC)" GOOS=js GOARCH=wasm $(GO) test ./internal/vaultcrypto/
+	env -i HOME="$(HOME)" PATH="$(PATH):$(WASM_EXEC)" GOOS=js GOARCH=wasm $(GO) test ./internal/vaultcrypto/ ./internal/site/
 
 vet:
 	$(GO) vet ./...
-	GOOS=js GOARCH=wasm $(GO) vet ./cmd/webvault ./internal/client
+	GOOS=js GOARCH=wasm $(GO) vet ./cmd/webvault ./cmd/extension ./internal/bridge ./internal/client ./internal/site
 
 # Regenerates the crypto test vectors from the Python reference implementation.
 vectors:
