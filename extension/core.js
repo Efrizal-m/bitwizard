@@ -9,8 +9,7 @@ async function start() {
   const { instance } = await WebAssembly.instantiateStreaming(fetch(chrome.runtime.getURL('core.wasm')), go.importObject);
   return new Promise((resolve) => {
     globalThis.bitwizardReady = () => resolve(globalThis.bitwizardCall);
-    const n = (globalThis.cores = (globalThis.cores ?? 0) + 1); console.log(`BW inti ${n} mulai`);
-    go.run(instance).then(() => console.log(`BW inti ${n} BERHENTI`), (err) => console.log(`BW inti ${n} GAGAL ${err} ${err?.stack}`));
+    go.run(instance);
   });
 }
 
@@ -21,10 +20,8 @@ export async function core(method, params = {}) {
     throw err;
   });
   const call = await running;
-  const t = performance.now(); console.log(`BW > ${method} (inti ${globalThis.cores})`);
   return new Promise((resolve, reject) => {
     call(method, JSON.stringify(params), (reply) => {
-      console.log(`BW < ${method} ${Math.round(performance.now() - t)} ms`);
       const { result, error } = JSON.parse(reply);
       if (error) reject(Object.assign(new Error(error.message), error));
       else resolve(result);

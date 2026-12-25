@@ -122,7 +122,10 @@ function offering({ offering: current, server }) {
         + 'Tanpa ini pun login baru bisa disimpan: ketik di situsnya, lalu buka popup sebelum menekan tombol masuk.')));
 }
 
+let changes = 0; // how often the vault was locked or unlocked while this page is open
+
 async function settingsPage(fresh = false) {
+  const before = changes;
   const status = await ask('status');
   if (!status.signed_in) {
     signInPage(status);
@@ -130,6 +133,11 @@ async function settingsPage(fresh = false) {
   }
   const reachable = await chrome.permissions.contains(accessTo(status.server));
   const { isOnToolbar = true } = await chrome.action.getUserSettings?.() ?? {};
+  const keys = await shortcuts();
+  if (changes !== before) {
+    await settingsPage(fresh);
+    return;
+  }
   root.replaceChildren(h('main', { class: 'paper' }, h('article', {},
     h('h1', { tabindex: '-1' }, fresh ? 'Ekstensi tersambung' : 'Setelan ekstensi'),
     !reachable && h('div', { class: 'warning' }, h('p', {}, 'Browser tidak lagi mengizinkan ekstensi menghubungi server, jadi perubahan dari perangkat lain tidak masuk ke sini.'),
@@ -146,7 +154,7 @@ async function settingsPage(fresh = false) {
         await ask('sync');
         await settingsPage();
       }, { class: 'quiet' }))),
-    await shortcuts(),
+    keys,
     offering(status),
     h('section', { class: 'part' }, h('h2', {}, 'Keluar'),
       h('p', {}, 'Salinan vault yang terenkripsi dihapus dari browser ini. Item di server tetap ada.'),
@@ -159,7 +167,9 @@ async function settingsPage(fresh = false) {
 }
 
 chrome.storage.session.onChanged.addListener(({ unlocked }) => {
-  if (unlocked && Boolean(unlocked.newValue) !== Boolean(unlocked.oldValue) && root.querySelector('.paper')) settingsPage();
+  if (!unlocked || Boolean(unlocked.newValue) === Boolean(unlocked.oldValue)) return;
+  changes++;
+  if (root.querySelector('.paper')) settingsPage();
 });
 
 settingsPage().catch((err) => cover(h('p', { class: 'lead' }, say(err))));

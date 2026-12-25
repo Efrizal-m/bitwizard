@@ -44,6 +44,18 @@ const app = {
   },
 };
 
+let first = null; // what the keyboard goes to when the popup opens
+
+/**
+ * Puts the keyboard on an element. Firefox shows the popup a moment after this page is
+ * ready and ignores the wish until then, so it is repeated once the popup is in front.
+ */
+function focusFirst(el) {
+  first = el;
+  el.focus({ preventScroll: true });
+}
+addEventListener('focus', () => { if (first?.isConnected && document.activeElement === document.body) focusFirst(first); });
+
 const go = (page, ...args) => () => Promise.resolve(page(...args)).catch(app.report);
 
 function button(label, work, props) {
@@ -56,7 +68,7 @@ function button(label, work, props) {
 function cover(...content) {
   root.replaceChildren(h('main', { class: 'cover' }, h('section', { class: 'plate' },
     h('h1', {}, h('img', { src: 'icon.svg', alt: '', width: 32, height: 32 }), 'BitWizard'), content)));
-  root.querySelector('input, button').focus();
+  focusFirst(root.querySelector('input, button'));
 }
 
 function connectPage() {
@@ -176,7 +188,7 @@ async function homePage() {
         : 'Belum ada login untuk situs ini.'),
     host && !insecure && h('button', { type: 'button', class: 'plain', onclick: go(addPage) }, 'Buat login baru')));
   // Enter fills in what is stored, or else saves what is new. It never replaces anything.
-  (paper.querySelector('.entries .solid') ?? paper.querySelector('.offer .solid') ?? search).focus({ preventScroll: true });
+  focusFirst(paper.querySelector('.entries .solid') ?? paper.querySelector('.offer .solid') ?? search);
 }
 
 /** A login that was typed into the page and is not in the vault like that. */

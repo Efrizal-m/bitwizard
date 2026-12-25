@@ -10,7 +10,7 @@ const look = `
   const line = (el) => el ? el.localName + (el.id ? '#' + el.id : '') + (el.className ? '.' + String(el.className).split(' ')[0] : '') : null;
   return Promise.all([...document.querySelectorAll('.webextension-popup-browser')].map(async (popup) => {
     const inside = await popup.browsingContext?.currentWindowGlobal?.getActor('MarionetteCommands').executeScript(
-      "return [document.hasFocus(), document.activeElement?.type || document.activeElement?.textContent.slice(0, 12), document.body.innerText.replace(/\\\\s+/g, ' ').slice(0, 70)]", [], {}).catch(String);
+      "return [document.hasFocus(), document.activeElement?.getAttribute('aria-label') || document.activeElement?.type || document.activeElement?.localName, document.body.innerText.replace(/\\\\s+/g, ' ').slice(0, 70)]", [], {}).catch(String);
     return [popup.closest('panel')?.id, popup.closest('panel')?.state, inside];
   })).then((popups) => JSON.stringify({ active: Services.focus.activeWindow === window, focus: line(Services.focus.focusedElement), panels: [...document.querySelectorAll('panel')].filter((p) => p.state !== 'closed').map((p) => p.id + ':' + p.state), popups }));`;
 
@@ -34,7 +34,7 @@ test('loop', async ({ server }) => {
     await firefox.type('Master password', master);
     await firefox.click('Sambungkan');
     await expect.poll(text).toContain('Ekstensi tersambung');
-    for (let i = 1; i <= 14; i++) {
+    for (let i = 1; i <= 25; i++) {
       await firefox.page('options.html');
       await firefox.run(() => chrome.runtime.sendMessage({ method: 'lock' }));
       await expect.poll(text).toContain('Terkunci.');
@@ -59,7 +59,7 @@ test('loop', async ({ server }) => {
         let filled = false;
         while (Date.now() - u < 12000) {
           const { popups } = JSON.parse(await state());
-          if (popups[0]?.[2]?.[1] === 'Isi') { console.log(`#${i} terbuka setelah ${Date.now() - u} ms`); await press('Return'); break; }
+          if (popups[0]?.[2]?.[1] === 'Isi Toko') { console.log(`#${i} terbuka setelah ${Date.now() - u} ms`); await press('Return'); break; }
           await pause(60);
         }
         for (let k = 0; k < 20 && !filled; k++) { filled = (await typed())[1] !== ''; if (!filled) await pause(100); }
@@ -69,11 +69,25 @@ test('loop', async ({ server }) => {
         await press('Escape');
       }
       console.log(`#${i} jejak: ${firefox.log.slice(mark).split('\n').filter((l) => /BW /.test(l)).map((l) => l.replace(/^.*?BW /, '')).join(' | ')}`);
-      if (!ready || (await typed())[1] === '') break;
+      // The same for an open vault, where the button has to get the keyboard.
+      await firefox.visit('www.toko.example');
+      const v = Date.now();
+      await press('alt+shift+l');
+      let open = 0, seen = '';
+      while (Date.now() - v < 9000 && !open) {
+        seen = await state();
+        const { focus, popups } = JSON.parse(seen);
+        if (focus?.includes('popup-browser') && popups[0]?.[2]?.[1] === 'Isi Toko') open = Date.now() - v;
+        else await pause(40);
+      }
+      console.log(`#${i} popup terbuka: ${open ? `SIAP setelah ${open} ms` : `TIDAK SIAP ${seen}`}`);
+      await press('Return');
+      let again = false;
+      for (let k = 0; k < 30 && !again; k++) { again = (await typed())[1] !== ''; if (!again) await pause(100); }
+      console.log(`#${i} terisi dari popup: ${again}`);
     }
   } finally {
-    await pause(15_000); // does it come back by itself?
-    console.log(`LOG AKHIR\n${firefox.log.split('\n').filter((l) => !/nimbus|RemoteSettings|favicon|MIMEType/i.test(l)).slice(-90).map((l) => `= ${l.slice(0, 400)}`).join('\n')}`);
+    console.log(`LOG AKHIR\n${firefox.log.split('\n').filter((l) => !/nimbus|RemoteSettings|favicon|MIMEType/i.test(l)).slice(-25).map((l) => `= ${l.slice(0, 400)}`).join('\n')}`);
     await firefox.dispose();
   }
 });
