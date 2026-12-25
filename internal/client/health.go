@@ -9,8 +9,8 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/strength"
 )
 
-// Health tells which passwords should be changed. It names items by their IDs and holds
-// nothing secret.
+// Health tells which passwords should be changed. What others get to see of it names items
+// by their IDs and is not secret.
 type Health struct {
 	// Checked is how many items have a password. Those in the trash are left out.
 	Checked int `json:"checked"`

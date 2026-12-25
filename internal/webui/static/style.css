@@ -69,7 +69,7 @@ body {
 
 h1, h2, p, dl, dd, ol, ul { margin: 0; padding: 0; }
 h1 { font-size: 2rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-h1:focus { outline: none; }
+h1:focus, h2:focus { outline: none; }
 h2 { font-size: 1.25rem; font-weight: 700; line-height: 1.3; }
 ol, ul { list-style: none; }
 [hidden] { display: none !important; }

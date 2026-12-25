@@ -367,14 +367,15 @@ func (v *Vault) encrypt(id string, d ItemData, unknown map[string]json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	defer vaultcrypto.Zero(doc)
 	if len(unknown) > 0 {
 		parts := maps.Clone(unknown)
 		json.Unmarshal(doc, &parts)
 		if doc, err = json.Marshal(parts); err != nil {
 			return nil, err
 		}
+		defer vaultcrypto.Zero(doc)
 	}
-	defer vaultcrypto.Zero(doc)
 	if len(doc) > maxDocSize {
 		return nil, errTooLarge
 	}
@@ -480,11 +481,11 @@ func (v *Vault) rewrite(ctx context.Context, id string, change func(*ItemData)) 
 		return nil, ErrNotFound
 	}
 	e, doc, err := v.open(cur)
+	defer vaultcrypto.Zero(doc)
 	if err != nil {
 		return nil, err
 	}
 	unknown := unknownParts(doc)
-	vaultcrypto.Zero(doc)
 	d := e.ItemData
 	change(&d)
 	blob, err := v.encrypt(id, d, unknown)

@@ -57,7 +57,7 @@ export async function healthPage(app) {
 
   const row = (id, state) => {
     const item = app.items.find((other) => other.id === id);
-    return h('li', {}, h('a', { href: `#/item/${id}` },
+    return item && h('li', {}, h('a', { href: `#/item/${id}` },
       h('span', { class: 'who' }, h('span', { class: 'name' }, item.name), item.username && h('span', { class: 'detail' }, item.username)),
       state && h('span', { class: 'state' }, state)));
   };
@@ -82,8 +82,7 @@ export async function healthPage(app) {
 
   function showLeaks({ checked, leaked, unasked }, problem) {
     leaks.hidden = !checked;
-    leaks.replaceChildren(...[
-      h('h2', {}, 'Kebocoran'),
+    fill(...[
       leaked.length > 0 && h('p', {}, 'Password ini ada di daftar yang pernah bocor, jadi termasuk yang dicoba lebih dulu. Belum tentu akunmu yang bocor.'),
       leaked.length > 0 && h('ul', { class: 'contents' }, leaked.map(({ id, count }) => row(id, timesFound(count)))),
       unasked === 0 && !leaked.length && h('p', {}, 'Tidak ada password-mu yang ditemukan di daftar kebocoran.'),
@@ -94,14 +93,22 @@ export async function healthPage(app) {
     ].filter(Boolean));
   }
 
+  /** Puts something below the last heading. The keyboard stays there if it was there. */
+  function fill(...content) {
+    const here = leaks.contains(document.activeElement);
+    const title = h('h2', { tabindex: '-1' }, 'Kebocoran');
+    leaks.replaceChildren(title, ...content);
+    if (here) title.focus({ preventScroll: true });
+  }
+
   /** Asks for a few passwords at a time, until none are left or the user goes elsewhere. */
   async function check() {
-    let report = await app.call('health');
-    const total = report.unasked;
-    const bar = h('progress', { max: total, 'aria-label': 'Kemajuan' });
-    const text = h('p', { role: 'status' });
-    leaks.replaceChildren(h('h2', {}, 'Kebocoran'), text, bar);
     try {
+      let report = await app.call('health');
+      const total = report.unasked;
+      const bar = h('progress', { max: total, 'aria-label': 'Kemajuan' });
+      const text = h('p', { role: 'status' });
+      fill(text, bar);
       while (report.unasked && page.isConnected) {
         bar.value = total - report.unasked;
         text.textContent = `Memeriksa ${bar.value} dari ${total} password\u2026`;

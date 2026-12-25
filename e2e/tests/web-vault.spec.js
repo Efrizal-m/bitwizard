@@ -247,9 +247,10 @@ test('finds passwords that are weak, reused or leaked', async ({ page, server })
   await expect(leaf.getByRole('alert')).toHaveText('haveibeenpwned.com tidak bisa dihubungi. Periksa koneksi internet, lalu coba lagi.');
   service.down = false;
   service.asked.length = 0;
-  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).click();
+  await leaf.getByRole('button', { name: 'Periksa kebocoran' }).press('Enter');
   await expect(leaf.getByRole('listitem').filter({ hasText: 'Ditemukan 2.413.945 kali' })).toContainText('Umum');
   await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toHaveCount(0);
+  await expect(leaf.getByRole('heading', { name: 'Kebocoran' })).toBeFocused(); // the button is gone, but not the place
   expect(service.asked).toHaveLength(4); // two of the five are the same
   for (const { url, headers } of service.asked) {
     expect(url).toMatch(/^https:\/\/api\.pwnedpasswords\.com\/range\/[0-9A-F]{5}$/);
