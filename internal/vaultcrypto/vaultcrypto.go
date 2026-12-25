@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/bits"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -48,14 +49,16 @@ const (
 
 	padBlock = 256
 
-	labelAuth     = "bitwizard/v1/auth"
-	labelKEK      = "bitwizard/v1/kek"
-	labelBackup   = "bitwizard/v1/backup"
-	labelExport   = "bitwizard/v1/export"
-	labelAuthHash = "bitwizard/v1/auth-hash"
-	labelVaultKey = "bitwizard/v1/vault-key"
-	labelItem     = "bitwizard/v1/item"
-	labelFile     = "bitwizard/v1/file"
+	labelAuth       = "bitwizard/v1/auth"
+	labelKEK        = "bitwizard/v1/kek"
+	labelBackup     = "bitwizard/v1/backup"
+	labelExport     = "bitwizard/v1/export"
+	labelAuthHash   = "bitwizard/v1/auth-hash"
+	labelVaultKey   = "bitwizard/v1/vault-key"
+	labelItem       = "bitwizard/v1/item"
+	labelAttachment = "bitwizard/v1/attachment"
+	labelFile       = "bitwizard/v1/file"
+	labelFilePart   = "bitwizard/v1/file-part"
 )
 
 var (
@@ -228,6 +231,11 @@ func ItemAAD(userID, itemID string) []byte {
 	return []byte(labelItem + "\x00" + userID + "\x00" + itemID)
 }
 
+// AttachmentAAD does the same for the content of an attachment.
+func AttachmentAAD(userID, attachmentID string) []byte {
+	return []byte(labelAttachment + "\x00" + userID + "\x00" + attachmentID)
+}
+
 // WrapVaultKey encrypts the vault key under the key-encryption key.
 func WrapVaultKey(kek, vaultKey []byte, userID string) ([]byte, error) {
 	if len(vaultKey) != KeySize {
@@ -266,8 +274,31 @@ func PadJSON(doc []byte) []byte {
 	return out
 }
 
+// PadContent pads the content of an attachment with zeros, so that the server learns only
+// roughly how large it is. This is the PADMÉ scheme: it adds at most an eighth, and less
+// the larger the content is. How much of it is content has to be written down elsewhere.
+func PadContent(content []byte) []byte {
+	out := make([]byte, paddedSize(len(content)))
+	copy(out, content)
+	return out
+}
+
+// SealedContentSize is how large content of n bytes is after PadContent and Seal.
+func SealedContentSize(n int) int { return paddedSize(n) + Overhead }
+
+// paddedSize rounds up so far that only the leading binary digits say anything.
+func paddedSize(n int) int {
+	if n <= padBlock {
+		return padBlock
+	}
+	exponent := bits.Len(uint(n)) - 1
+	mask := 1<<(exponent-bits.Len(uint(exponent))) - 1
+	return (n + mask) &^ mask
+}
+
 // NewID returns a random 128-bit identifier as 32 lowercase hex characters.
-// Clients choose the IDs of accounts and items so they can bind ciphertext to them.
+// Clients choose the IDs of accounts, items and attachments, so that they can bind
+// ciphertext to them.
 func NewID() string { return hex.EncodeToString(randomBytes(16)) }
 
 // ValidID reports whether s has the shape NewID produces.

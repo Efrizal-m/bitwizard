@@ -36,7 +36,7 @@ master password (byte UTF-8 persis seperti diketik)
                                         membungkus vault key (32 byte acak, dibuat klien)
                                                               |
                                                               v
-                                                mengenkripsi setiap item
+                                          mengenkripsi setiap item dan lampiran
 ```
 
 HKDF dipakai dengan salt kosong, karena master key sudah acak seragam. Label `info` yang berbeda
@@ -75,21 +75,23 @@ diubah tanpa terdeteksi. Konteksnya:
 |---|---|---|
 | Vault key | kunci pembungkus | `"bitwizard/v1/vault-key" 0x00 user_id` |
 | Item | vault key | `"bitwizard/v1/item" 0x00 user_id 0x00 item_id` |
+| Isi lampiran | vault key | `"bitwizard/v1/attachment" 0x00 user_id 0x00 attachment_id` |
 | File backup atau ekspor | kunci file | `"bitwizard/v1/file" 0x00 baris_header` |
+| Isi lampiran di dalam ekspor | kunci file | `"bitwizard/v1/file-part" 0x00 attachment_id` |
 | Rahasia milik server | kunci server | `"bitwizard/v1/server-secret" 0x00 nama` |
 
-`user_id` dan `item_id` adalah 32 karakter heksadesimal yang dibuat klien. Karena ID ikut
-diautentikasi, server tidak bisa menukar ciphertext dua item atau memindahkan ciphertext ke akun
-lain tanpa membuat dekripsi gagal.
+`user_id`, `item_id`, dan `attachment_id` adalah 32 karakter heksadesimal yang dibuat klien. Karena ID
+ikut diautentikasi, server tidak bisa menukar ciphertext dua item atau dua lampiran, atau memindahkannya
+ke akun lain, tanpa membuat dekripsi gagal.
 
 Nonce 24 byte dipilih acak untuk setiap enkripsi. Dengan ukuran itu peluang nonce berulang bisa
 diabaikan, jadi klien tidak perlu menyimpan penghitung.
 
 ## Isi item
 
-Plaintext sebuah item adalah satu dokumen JSON yang berisi semua datanya: nama, username, password,
-URL, catatan, secret TOTP, field kustom, tag, penanda favorit, dan paling banyak lima password lama
-beserta waktu digantinya. Sebelum dienkripsi, dokumen
+Plaintext sebuah item adalah satu dokumen JSON yang berisi semua datanya: jenis, nama, username, password,
+URL, catatan, secret TOTP, field kustom, tag, penanda favorit, data kartu atau identitas, daftar lampiran,
+dan paling banyak lima password lama beserta waktu digantinya. Sebelum dienkripsi, dokumen
 ditambah spasi di belakang sampai panjangnya kelipatan 256 byte. Parser JSON mengabaikan spasi
 itu, dan server hanya bisa melihat ukuran kasar item.
 
@@ -99,6 +101,24 @@ yang tidak dikenalnya.
 
 Yang terlihat oleh server untuk setiap item hanyalah ID, nomor revisi, waktu dibuat, diubah, dan
 dihapus, serta ukuran envelope.
+
+## Lampiran
+
+Isi setiap file dienkripsi sendiri dengan vault key, dan disimpan server terpisah dari item. Nama file,
+ukuran sebenarnya, dan waktu ditambahkan ada di daftar lampiran di dalam dokumen item, jadi ikut terenkripsi.
+
+Sebelum dienkripsi, isi file ditambah byte nol di belakang mengikuti skema
+[PADMÉ](https://arxiv.org/abs/1806.03160), minimal sampai 256 byte. Tambahannya paling banyak 12 persen, dan
+makin kecil untuk file yang makin besar. Server hanya bisa melihat ukuran kasarnya. Setelah didekripsi, isi
+file dipotong lagi menurut ukuran di daftar.
+
+Mengunggah berjalan dalam dua langkah: ciphertext dikirim lebih dulu, lalu item disimpan bersama daftar ID
+lampiran yang dimilikinya. Dalam transaksi yang sama, server memberikan lampiran itu ke item dan menghapus
+lampiran item yang tidak disebut lagi. Lampiran yang tidak diambil item mana pun dihapus setelah satu jam.
+Klien lama yang tidak mengenal lampiran tidak mengirim daftar itu, dan lampirannya dibiarkan.
+
+Yang terlihat oleh server untuk setiap lampiran hanyalah ID-nya, item pemiliknya, waktu diunggah, dan ukuran
+envelope.
 
 ## Autentikasi
 
@@ -126,12 +146,18 @@ baru, dan vault key terbungkus yang baru. Item tidak dienkripsi ulang. Server me
 
 ## File backup dan ekspor
 
-Keduanya berupa file teks dua baris:
+Keduanya berupa file teks. Tanpa lampiran, isinya dua baris:
 
 ```
 {"format":"bitwizard-backup","version":1,"created_at":1798164000000,"kdf":{...}}
 <base64 dari satu envelope>
 ```
+
+Kalau ada lampiran, `version` bernilai 2 dan setiap lampiran menambah satu baris base64 berisi envelope-nya
+sendiri. Daftar lampiran di dalam envelope pertama menentukan baris mana milik lampiran mana, menurut
+urutannya. Di dalam backup, envelope lampiran sama dengan yang disimpan server. Di dalam ekspor, isinya
+dienkripsi ulang dengan kunci file. Jumlah lampiran dan ukuran kasarnya terlihat oleh siapa pun yang memegang
+file itu. Baris yang hilang atau rusak hanya menghilangkan lampiran itu; sisanya tetap bisa dibuka.
 
 Baris pertama adalah header yang bisa dibaca siapa saja: jenis file, waktu dibuat, dan parameter
 Argon2id beserta salt. Baris itu diautentikasi byte demi byte sebagai konteks envelope, jadi tidak bisa
@@ -142,14 +168,14 @@ diubah tanpa terdeteksi. Parameter Argon2id di header tunduk pada batas yang sam
 | Dibuat oleh | server, setiap hari | klien, atas permintaan pengguna |
 | Dibuka dengan | master password saat backup dibuat | password yang dipilih saat mengekspor |
 | Label HKDF | `bitwizard/v1/backup` | `bitwizard/v1/export` |
-| Isi | akun, item yang masih terenkripsi, setelan verifikasi dua langkah, log keamanan, koneksi Drive, tujuan notifikasi | item yang sudah didekripsi |
+| Isi | akun, item dan lampiran yang masih terenkripsi, setelan verifikasi dua langkah, log keamanan, koneksi Drive, tujuan notifikasi | item dan lampiran yang sudah didekripsi |
 
 Server butuh kunci backup supaya bisa menulis backup tanpa ditemani. Kunci itu diserahkan klien sesudah
 login atau membuka vault, disertai kunci autentikasi sebagai bukti. Yang bisa dibuka dengan kunci itu
 hanyalah data yang memang sudah dipegang server; item di dalam backup tetap terkunci oleh vault key.
 
-Pemulihan dilakukan klien: file didekripsi di perangkat, setiap item dicoba dibuka, lalu isinya dikirim
-ke server baru bersama token setup. Server baru tidak pernah menerima master password.
+Pemulihan dilakukan klien: file didekripsi di perangkat, setiap item dan lampiran dicoba dibuka, lalu isinya
+dikirim ke server baru bersama token setup. Server baru tidak pernah menerima master password.
 
 ## Verifikasi dua langkah
 
@@ -187,8 +213,8 @@ mengetahui 20 bit dari hash setiap password.
 `internal/vaultcrypto/testdata/vectors.json` dihasilkan oleh `gen_vectors.py`, implementasi
 referensi terpisah dalam Python (pustaka `cryptography` di atas OpenSSL, ditambah HChaCha20 yang
 ditulis dari spesifikasi dan dicek terhadap vektor draft-irtf-cfrg-xchacha). Test Go memeriksa
-bahwa turunan kunci, envelope, pembungkusan vault key, dan enkripsi item menghasilkan byte yang
-sama persis dengan referensi itu, baik pada build native maupun WebAssembly:
+bahwa turunan kunci, envelope, pembungkusan vault key, enkripsi item dan lampiran, serta kedua versi file
+menghasilkan byte yang sama persis dengan referensi itu, baik pada build native maupun WebAssembly:
 
 ```
 make test        # native
@@ -204,7 +230,7 @@ make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
   [web-vault.md](web-vault.md) untuk batasan khusus browser.
 - Klien belum mengingat parameter KDF dari login sebelumnya. Penurunan parameter oleh server
   dibatasi oleh batas bawah di atas, tetapi belum dideteksi sebagai perubahan.
-- Server yang diretas tidak bisa membaca atau memalsukan item, tetapi bisa menyembunyikan item
+- Server yang diretas tidak bisa membaca atau memalsukan item dan lampiran, tetapi bisa menyembunyikannya
   atau menyajikan kembali versi lama sebuah item yang ciphertext-nya masih sah. Klien belum
   mendeteksi hal itu.
 - Kerahasiaan bergantung pada kekuatan master password. Format ini tidak melindungi password yang

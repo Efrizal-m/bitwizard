@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -170,5 +171,37 @@ func TestRecover(t *testing.T) {
 	d.expect(409, api.CodeInitialized, d.send("POST", "/recover", "not a recover request", nil))
 	if left, _ := s.NewSetupToken(context.Background()); left != "" {
 		t.Error("there is still a setup token")
+	}
+}
+
+// What a snapshot says about its attachments has to be right before any of them is read.
+func TestSnapshotsWithBadAttachments(t *testing.T) {
+	with := func(change func(*[]api.SnapshotAttachment)) error {
+		snap := snapshot()
+		for range 4 {
+			snap.Attachments = append(snap.Attachments, api.SnapshotAttachment{ID: vaultcrypto.NewID(), ItemID: snap.Items[0].ID, Size: api.MaxAttachmentSize, CreatedAt: 1})
+		}
+		change(&snap.Attachments)
+		return checkSnapshot(&snap)
+	}
+	if err := with(func(*[]api.SnapshotAttachment) {}); err != nil {
+		t.Fatalf("four large attachments: %v", err)
+	}
+	for name, change := range map[string]func(*[]api.SnapshotAttachment){
+		"ID":        func(a *[]api.SnapshotAttachment) { (*a)[0].ID = "x" },
+		"ID twice":  func(a *[]api.SnapshotAttachment) { (*a)[0].ID = (*a)[1].ID },
+		"no item":   func(a *[]api.SnapshotAttachment) { (*a)[0].ItemID = vaultcrypto.NewID() },
+		"too small": func(a *[]api.SnapshotAttachment) { (*a)[0].Size = vaultcrypto.Overhead - 1 },
+		"too large": func(a *[]api.SnapshotAttachment) { (*a)[0].Size++ },
+		"too many": func(a *[]api.SnapshotAttachment) {
+			for _, x := range slices.Clone(*a)[:2] {
+				x.ID = vaultcrypto.NewID()
+				*a = append(*a, x)
+			}
+		},
+	} {
+		if with(change) == nil {
+			t.Errorf("accepted: %s", name)
+		}
 	}
 }

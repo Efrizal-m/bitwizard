@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -65,11 +66,25 @@ type vectors struct {
 		PaddedLen int      `json:"padded_len"`
 		Envelope  hexBytes `json:"envelope"`
 	} `json:"item"`
-	Files []struct {
+	Attachment struct {
+		UserID       string   `json:"user_id"`
+		AttachmentID string   `json:"attachment_id"`
+		VaultKey     hexBytes `json:"vault_key"`
+		Nonce        hexBytes `json:"nonce"`
+		Content      hexBytes `json:"content"`
+		Envelope     hexBytes `json:"envelope"`
+	} `json:"attachment"`
+	PaddedSizes map[int]int `json:"padded_sizes"`
+	Files       []struct {
 		Password string   `json:"password"`
 		Nonce    hexBytes `json:"nonce"`
 		Content  string   `json:"content"`
 		File     string   `json:"file"`
+		Part     *struct {
+			ID      string   `json:"id"`
+			Nonce   hexBytes `json:"nonce"`
+			Content hexBytes `json:"content"`
+		} `json:"part"`
 	} `json:"files"`
 }
 
@@ -79,7 +94,7 @@ func loadVectors(t *testing.T) vectors {
 	if err := json.Unmarshal(vectorsJSON, &v); err != nil {
 		t.Fatalf("vectors.json: %v", err)
 	}
-	if len(v.KDF) == 0 || len(v.AEAD) == 0 || len(v.Files) != len(fileLabels) {
+	if len(v.KDF) == 0 || len(v.AEAD) == 0 || len(v.Files) != len(fileLabels)+1 || len(v.PaddedSizes) == 0 {
 		t.Fatal("vectors.json is empty")
 	}
 	return v
@@ -171,13 +186,45 @@ func TestWrapAndItemMatchReference(t *testing.T) {
 	}
 }
 
+func TestAttachmentsMatchReference(t *testing.T) {
+	v := loadVectors(t)
+	a := v.Attachment
+	aad := AttachmentAAD(a.UserID, a.AttachmentID)
+	env, err := sealWithNonce(a.VaultKey, a.Nonce, PadContent(a.Content), aad)
+	if err != nil || !bytes.Equal(env, a.Envelope) {
+		t.Errorf("envelope = %x, %v, reference %x", env, err, a.Envelope)
+	}
+	padded, err := Open(a.VaultKey, a.Envelope, aad)
+	if err != nil || !bytes.HasPrefix(padded, a.Content) || len(bytes.Trim(padded[len(a.Content):], "\x00")) != 0 {
+		t.Errorf("open the reference: %x, %v", padded, err)
+	}
+	// Neither another attachment nor an item can pass for it.
+	for name, other := range map[string][]byte{
+		"attachment": AttachmentAAD(a.UserID, NewID()), "account": AttachmentAAD(NewID(), a.AttachmentID), "item": ItemAAD(a.UserID, a.AttachmentID),
+	} {
+		if _, err := Open(a.VaultKey, a.Envelope, other); !errors.Is(err, ErrDecrypt) {
+			t.Errorf("open as that of another %s: %v", name, err)
+		}
+	}
+	for n, want := range v.PaddedSizes {
+		if got := len(PadContent(make([]byte, n))); got != want {
+			t.Errorf("padded size of %d = %d, reference %d", n, got, want)
+		}
+	}
+	for n := 1; n < 200_000; n += 7 {
+		if got := paddedSize(n); got < n || (n > padBlock && got > n+n/8) {
+			t.Fatalf("padded size of %d = %d", n, got)
+		}
+	}
+}
+
 func TestSealedFilesMatchReference(t *testing.T) {
 	for _, tc := range loadVectors(t).Files {
 		f, err := ParseFile([]byte(tc.File))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Run(f.Format, func(t *testing.T) {
+		t.Run(fmt.Sprint(f.Format, f.Version), func(t *testing.T) {
 			got, err := f.Open([]byte(tc.Password))
 			if err != nil || string(got) != tc.Content {
 				t.Fatalf("open the reference file: %q, %v", got, err)
@@ -186,7 +233,18 @@ func TestSealedFilesMatchReference(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			made, err := sealFileWithNonce(key, tc.Nonce, f.FileHeader, []byte(strings.TrimRight(tc.Content, " ")))
+			made, err := sealFileWithNonce(key, tc.Nonce, f.FileHeader, []byte(strings.TrimRight(tc.Content, " ")), tc.Part != nil)
+			if tc.Part != nil && err == nil {
+				var part []byte
+				part, err = sealWithNonce(key, tc.Part.Nonce, tc.Part.Content, FilePartAAD(tc.Part.ID))
+				made = AppendPart(made, part)
+				if len(f.Parts) != 1 {
+					t.Fatalf("%d parts, want 1", len(f.Parts))
+				}
+				if got, err := DecodePart(f.Parts[0]); err != nil || !bytes.Equal(got, part) {
+					t.Errorf("part = %x, %v, reference %x", got, err, part)
+				}
+			}
 			if err != nil || string(made) != tc.File {
 				t.Errorf("sealed file differs from the reference: %v\n got %s\nwant %s", err, made, tc.File)
 			}
@@ -203,7 +261,8 @@ func TestSealedFileIsBoundToItsHeaderAndPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A backup sealed with the key given to the server opens with the master password.
-	file, err := SealFile(keys.Backup, FileHeader{Format: FileBackup, CreatedAt: 1766631600000, KDF: kdf}, []byte(`{"a":1}`))
+	header := FileHeader{Format: FileBackup, CreatedAt: 1766631600000, KDF: kdf}
+	file, err := SealFile(keys.Backup, header, []byte(`{"a":1}`), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +294,40 @@ func TestSealedFileIsBoundToItsHeaderAndPassword(t *testing.T) {
 	if err := open(bytes.Replace(file, []byte(FileBackup), []byte(FileExport), 1), password); !errors.Is(err, ErrDecrypt) {
 		t.Errorf("changed format: %v", err)
 	}
-	if err := open(bytes.Replace(file, []byte(`"version":1`), []byte(`"version":2`), 1), password); err == nil || errors.Is(err, ErrDecrypt) {
+	if err := open(bytes.Replace(file, []byte(`"version":1`), []byte(`"version":3`), 1), password); err == nil || errors.Is(err, ErrDecrypt) {
 		t.Errorf("newer version: %v, want an explanation", err)
+	}
+
+	// Parts are lines of their own, and come back in the same order.
+	parts, err := SealFile(keys.Backup, header, []byte(`{"a":1}`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"satu", "dua", "tiga"} {
+		parts = AppendPart(parts, []byte(part))
+	}
+	for _, data := range [][]byte{parts, bytes.ReplaceAll(parts, []byte("\n"), []byte("\r\n")), append(parts, "\n\n"...)} {
+		if err := open(data, password); err != nil {
+			t.Errorf("a file with parts: %v", err)
+		}
+		f, err := ParseFile(data)
+		if err != nil || len(f.Parts) != 3 {
+			t.Fatalf("parse a file with parts: %+v, %v", f, err)
+		}
+		if two, err := DecodePart(f.Parts[1]); err != nil || string(two) != "dua" {
+			t.Errorf("the second part = %q, %v", two, err)
+		}
+	}
+	if _, err := DecodePart([]byte("bukan base64")); !errors.Is(err, ErrFormat) {
+		t.Errorf("a damaged part: %v", err)
+	}
+	// Nobody can hide from a program that there are parts.
+	if err := open(bytes.Replace(parts, []byte(`"version":2`), []byte(`"version":1`), 1), password); err == nil {
+		t.Error("a file with parts was taken for one without")
+	}
+	alone := bytes.Join(bytes.SplitN(bytes.Replace(parts, []byte(`"version":2`), []byte(`"version":1`), 1), []byte("\n"), 3)[:2], []byte("\n"))
+	if err := open(alone, password); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("a file whose parts were cut off: %v", err)
 	}
 	weak := bytes.Replace(file, []byte(`"time":2`), []byte(`"time":1`), 1)
 	if err := open(weak, password); err == nil || errors.Is(err, ErrDecrypt) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/notify"
@@ -77,9 +76,4 @@ func (s *Server) handleDisconnectNotify(w http.ResponseWriter, r *http.Request, 
 	}
 	s.unhurried(w)
 	s.notifyDone(w, r, a, s.notify.Disconnect(context.WithoutCancel(r.Context()), req.Kind, s.event(r, a.user.ID, "", "")))
-}
-
-// unhurried gives a request the time to wait for other services.
-func (s *Server) unhurried(w http.ResponseWriter) {
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(slowRequest))
 }

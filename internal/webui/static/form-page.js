@@ -2,15 +2,36 @@
 import { h, field, busy } from './dom.js';
 import { explain } from './messages.js';
 import { generator } from './generator.js';
+import { cardGroups, kinds, mistyped, shownExpiry } from './kinds.js';
 import { revealToggle } from './secrets.js';
 
 const lines = (text) => text.split('\n').map((s) => s.trim()).filter(Boolean);
 const noFill = { spellcheck: 'false', autocapitalize: 'off', 'data-1p-ignore': true, 'data-lpignore': 'true', 'data-bwignore': 'true' };
 
+/** The place to write down a part of a card or an identity. */
+function partField({ key, label, hidden, tag, props, hint }, entry) {
+  const stored = entry?.details?.[key] ?? '';
+  const shown = { number: () => cardGroups(stored).join(' '), expires: () => shownExpiry(stored) }[key]?.() ?? stored;
+  const { row, input } = field(label, { value: shown, class: hidden && 'code', ...noFill, ...props }, { tag, hint });
+  if (hidden && stored) { // what is only just being copied from a card has to be seen
+    input.type = 'password';
+    input.after(revealToggle(input).button);
+  }
+  if (key === 'number') {
+    const doubt = h('p', { class: 'hint', role: 'status' });
+    input.addEventListener('change', () => {
+      doubt.textContent = mistyped(input.value) ? 'Sepertinya ada angka yang salah. Cocokkan lagi dengan kartunya.' : '';
+    });
+    row.querySelector('.control').append(doubt);
+  }
+  return { key, row, input };
+}
+
 export function formPage(app, entry) {
   let type = entry?.type ?? 'login';
 
   const name = field('Nama', { required: true, value: entry?.name ?? '' });
+  const parts = Object.fromEntries(Object.entries(kinds).map(([kind, { parts: all }]) => [kind, all.map((part) => partField(part, entry))]));
   const username = field('Username', { value: entry?.username ?? '', ...noFill });
   const password = field('Password', { type: 'password', class: 'code', value: entry?.password ?? '', ...noFill, autocomplete: 'new-password' });
   const uris = field('Situs', { rows: 2, inputmode: 'url', value: (entry?.uris ?? []).join('\n'), ...noFill }, { tag: 'textarea', hint: 'Satu alamat per baris.' });
@@ -48,16 +69,16 @@ export function formPage(app, entry) {
   }
   for (const f of entry?.fields ?? []) addField({ hidden: false, ...f });
 
-  const loginOnly = h('div', { hidden: type !== 'login' }, username.row, password.row, uris.row, totp.row);
+  const sections = Object.entries(parts).map(([kind, fields]) => h('div', { 'data-kind': kind },
+    kind === 'login' ? [username.row, password.row, uris.row, totp.row] : fields.map(({ row }) => row)));
   const typeChoice = !entry && h('div', { class: 'choice', role: 'group', 'aria-label': 'Jenis item' },
-    [['login', 'Login'], ['note', 'Catatan aman']].map(([value, label]) => h('button', {
-      type: 'button', 'aria-pressed': String(type === value),
-      onclick(event) {
-        type = value;
-        loginOnly.hidden = type !== 'login';
-        for (const b of event.target.parentElement.children) b.setAttribute('aria-pressed', String(b === event.target));
-      },
-    }, label)));
+    Object.entries(kinds).map(([kind, { label }]) => h('button', { type: 'button', 'data-kind': kind, onclick: () => choose(kind) }, label)));
+  function choose(kind) {
+    type = kind;
+    for (const section of sections) section.hidden = section.dataset.kind !== type;
+    for (const button of typeChoice?.children ?? []) button.setAttribute('aria-pressed', String(button.dataset.kind === type));
+  }
+  choose(type);
 
   function collect() {
     const login = type === 'login';
@@ -69,6 +90,7 @@ export function formPage(app, entry) {
       password: login ? password.input.value : '',
       uris: login ? lines(uris.input.value) : [],
       totp: !login ? '' : secret.toLowerCase().startsWith('otpauth:') ? secret : secret.replace(/\s+/g, '').toUpperCase(),
+      details: { ...entry?.details, ...Object.fromEntries(parts[type].map(({ key, input }) => [key, input.value])) },
       notes: notes.input.value,
       tags: [...new Set(tags.input.value.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean))],
       favorite: favorite.checked,
@@ -104,7 +126,7 @@ export function formPage(app, entry) {
     onsubmit(event) { event.preventDefault(); submit(); },
   },
   h('h1', { tabindex: '-1' }, entry ? 'Ubah item' : 'Item baru'),
-  typeChoice, name.row, loginOnly, notes.row, tags.row,
+  typeChoice, name.row, sections, notes.row, tags.row,
   h('div', { class: 'field' }, h('span', { class: 'label' }, 'Lainnya'), h('div', { class: 'control stack' },
     h('label', { class: 'check' }, favorite, 'Favorit'), extra,
     h('button', { type: 'button', class: 'plain', onclick() { addField().querySelector('input').focus(); app.dirty = true; } }, 'Tambah field'))),

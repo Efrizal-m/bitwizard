@@ -15,7 +15,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
-| M5 | Riwayat password, kesehatan password, akses offline, dan notifikasi. Menyusul: passkey | Berjalan |
+| M5 | Riwayat password, kesehatan password, akses offline, notifikasi, kartu, identitas, dan lampiran. Menyusul: passkey | Berjalan |
 
 Yang sudah berjalan:
 
@@ -23,7 +23,10 @@ Yang sudah berjalan:
   kunci otomatis setelah 15 menit, sampah, daftar perangkat, dan ganti master password.
 - Satu akun per server, dibuat sekali dengan token setup yang ditulis server ke direktori datanya.
 - Login dengan kunci turunan Argon2id. Sesi bisa dilihat dan dicabut, dan kedaluwarsa setelah 30 hari tanpa aktivitas.
-- Item login dan catatan aman, dengan tag, favorit, field kustom, sampah 30 hari, dan penghapusan permanen.
+- Item login, kartu, identitas, dan catatan aman, dengan tag, favorit, field kustom, sampah 30 hari, dan
+  penghapusan permanen.
+- Lampiran terenkripsi sampai 10 MB per file, misalnya foto KTP atau kode cadangan. Foto dan teks bisa dilihat
+  tanpa disimpan di perangkat, dan semuanya ikut di setiap backup.
 - Sinkronisasi antarperangkat dengan nomor revisi. Perubahan yang bertabrakan ditolak, tidak ditimpa.
 - Ganti master password tanpa mengenkripsi ulang item, dengan pencabutan semua sesi lain.
 - Pembatasan percobaan login dengan jeda yang makin panjang, dan log peristiwa keamanan.
@@ -49,10 +52,10 @@ Yang sudah berjalan:
 - Master password diolah di klien dengan Argon2id menjadi tiga kunci terpisah. Kunci autentikasi dan
   kunci backup diserahkan ke server, sedangkan kunci pembungkus tidak pernah dikirim. Kunci backup hanya
   membuka file backup, bukan vault di dalamnya.
-- Kunci pembungkus membuka vault key acak, dan vault key mengenkripsi setiap item dengan
-  XChaCha20-Poly1305. Ciphertext terikat pada ID akun dan ID item.
-- Server menyimpan hash kunci autentikasi, vault key yang terbungkus, dan ciphertext item. Nama
-  item, URL, username, password, catatan, dan tag semuanya berada di dalam ciphertext.
+- Kunci pembungkus membuka vault key acak, dan vault key mengenkripsi setiap item dan lampiran dengan
+  XChaCha20-Poly1305. Ciphertext terikat pada ID akun dan ID item atau lampiran.
+- Server menyimpan hash kunci autentikasi, vault key yang terbungkus, dan ciphertext. Nama item, URL,
+  username, password, catatan, tag, dan nama file lampiran semuanya berada di dalam ciphertext.
 - Klien menolak parameter KDF yang lemah dari server.
 - Web vault memakai kode kripto Go yang sama dengan CLI, di-compile ke WebAssembly. Vault key hanya
   ada di memori sebuah Web Worker, dan mengunci vault mematikan worker itu. Salinan untuk akses offline
@@ -146,7 +149,9 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 
 ## Batasan saat ini
 
-- Tanpa koneksi ke server, vault hanya bisa dibaca.
+- Tanpa koneksi ke server, vault hanya bisa dibaca, dan lampiran tidak bisa dibuka.
+- Lampiran dibatasi 50 MB untuk seluruh vault, karena setiap backup memuat semuanya. PDF harus diunduh dulu
+  untuk dibaca.
 - Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
 - Notifikasi dikirim oleh server itu sendiri, jadi server yang mati tidak bisa memberi tahu.
 - Passkey tidak bisa diimpor atau disimpan.

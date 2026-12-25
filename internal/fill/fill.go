@@ -15,7 +15,7 @@ type Summary struct {
 	ID       string   `json:"id"`
 	Type     string   `json:"type"`
 	Name     string   `json:"name"`
-	Username string   `json:"username"`
+	Detail   string   `json:"detail"` // see client.ItemData.Hint
 	Hosts    []string `json:"hosts"`
 	Tags     []string `json:"tags"`
 	Favorite bool     `json:"favorite"`
@@ -37,7 +37,7 @@ type Page struct {
 
 func summarize(e *client.Entry) Summary {
 	s := Summary{
-		ID: e.ID, Type: e.Type, Name: e.Name, Username: e.Username, Tags: e.Tags, Favorite: e.Favorite,
+		ID: e.ID, Type: e.Type, Name: e.Name, Detail: e.Hint(), Tags: e.Tags, Favorite: e.Favorite,
 		HasPassword: e.Password != "", HasCode: e.TOTP != "",
 	}
 	for _, u := range e.URIs {

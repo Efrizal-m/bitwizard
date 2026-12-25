@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect, allow, connect, email, fillSignIn, master, pause, press, seed } from './extension.js';
 import { enableTwoFactor, formerPasswords, openAccount, signIn, totp } from './helpers.js';
 
@@ -375,17 +377,29 @@ test('forgets the vault when the device is revoked or signed out', async ({ chro
 test('copies a password and wipes the clipboard after thirty seconds', async ({ chrome, server }) => {
   test.slow();
   await seed(server, [shop]);
+  await server.cli('add', '--type', 'card', '--name', 'Debit', '--field', 'number=4111 1111 1111 1111', '--field', 'expires=07/99', '--field', 'code=123');
+  writeFileSync(join(server.home, 'struk.txt'), 'lunas');
+  await server.cli('files', 'Debit', '--add', join(server.home, 'struk.txt'));
   await connect(chrome);
   chrome.sites = { 'toko.example': forms.login };
   await chrome.context.grantPermissions(['clipboard-read'], { origin: 'https://toko.example' });
   const page = await chrome.visit('toko.example');
   const popup = await chrome.popup();
+  await popup.getByLabel('Cari di semua item').fill('visa'); // a card is found by what it is
+  await popup.getByRole('button', { name: /^Debit/ }).click();
+  await expect(popup.locator('.lines')).toContainText('07/99');
+  await expect(popup.locator('.lines')).toContainText('struk.txt (1 KB)');
+  await expect(popup.locator('.lines')).toContainText('Buka item ini di web vault');
+  await expect(popup.getByRole('button', { name: 'Isi di halaman ini' })).toBeHidden(); // that is for logins
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await popup.getByRole('button', { name: 'Salin nomor kartu' }).click();
+  await expect(popup.getByRole('status')).toContainText('Nomor kartu tersalin.');
+  await popup.getByLabel('Cari di semua item').fill('toko');
   await popup.getByRole('button', { name: /^Toko/ }).click();
   await popup.getByRole('button', { name: 'Salin password' }).click();
   await expect(popup.getByRole('status')).toContainText('Password tersalin.');
   await popup.close();
   await page.bringToFront();
-  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   expect(await clipboard()).toBe(shop.password);
   await expect.poll(clipboard, { timeout: 45_000, intervals: [1000] }).toBe(' ');
 

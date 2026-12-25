@@ -283,6 +283,9 @@ test('the copy survives the loss of the server, and fills a new one', async ({ p
   await createAccount(page, server);
   await addLogin(page, { name: 'Wifi', password: 'rumah-12345' });
   await addLogin(page, { name: 'Bank', password: 'pin-1234' });
+  await page.getByRole('region', { name: 'Isi' }).locator('input[type=file]')
+    .setInputFiles({ name: 'surat.txt', mimeType: 'text/plain', buffer: Buffer.from('Dengan hormat') });
+  await expect(page.locator('#notice')).toContainText('surat.txt terlampir.');
   await keepCopy(page);
 
   // The server and its database are gone, and there was no backup.
@@ -292,6 +295,10 @@ test('the copy survives the loss of the server, and fills a new one', async ({ p
   await page.reload();
   await expect(page.getByText('Server ini belum punya akun.')).toBeVisible();
   const file = await rescue(page);
+  await expect(page.locator('#notice')).toContainText('1 lampiran tidak ikut, karena server tidak terjangkau');
+  await openItem(page, 'Bank');
+  await page.getByRole('button', { name: 'Unduh surat.txt' }).click();
+  await expect(page.locator('#notice')).toContainText('Isi lampiran hanya ada di server, bukan di salinan ini.');
   await openItem(page, 'Wifi');
   await page.getByRole('button', { name: 'Buang ke sampah' }).click();
   await expect(page.locator('#notice')).toContainText('hanya bisa dibaca dan diekspor');

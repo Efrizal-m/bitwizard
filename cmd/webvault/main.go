@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,11 +56,13 @@ type summary struct {
 	ID        string   `json:"id"`
 	Type      string   `json:"type"`
 	Name      string   `json:"name"`
-	Username  string   `json:"username"`
+	Detail    string   `json:"detail"` // see client.ItemData.Hint
 	URIs      []string `json:"uris"`
 	Tags      []string `json:"tags"`
 	Favorite  bool     `json:"favorite"`
 	HasSecret bool     `json:"has_secret"`
+	Files     int      `json:"files"` // attachments, and how large they are together
+	FilesSize int64    `json:"files_size"`
 	UpdatedAt int64    `json:"updated_at"`
 	DeletedAt *int64   `json:"deleted_at"`
 }
@@ -98,10 +101,14 @@ func (c *core) list() (*list, error) {
 		SyncedAt: c.syncedAt, Server: c.server(), Copy: c.copy.about,
 	}
 	for _, e := range entries {
-		out.Items = append(out.Items, summary{
-			ID: e.ID, Type: e.Type, Name: e.Name, Username: e.Username, URIs: e.URIs, Tags: e.Tags,
-			Favorite: e.Favorite, HasSecret: e.Password != "", UpdatedAt: e.UpdatedAt, DeletedAt: e.DeletedAt,
-		})
+		s := summary{
+			ID: e.ID, Type: e.Type, Name: e.Name, Detail: e.Hint(), URIs: e.URIs, Tags: e.Tags,
+			Favorite: e.Favorite, HasSecret: e.Quick() != "", Files: len(e.Attachments), UpdatedAt: e.UpdatedAt, DeletedAt: e.DeletedAt,
+		}
+		for _, a := range e.Attachments {
+			s.FilesSize += a.Size
+		}
+		out.Items = append(out.Items, s)
 	}
 	return out, nil
 }
@@ -115,17 +122,20 @@ type args struct {
 	Token        string             `json:"token"`
 	Device       string             `json:"device"`
 	ID           string             `json:"id"`
+	Attachment   string             `json:"attachment"`
+	Name         string             `json:"name"`
 	Item         client.ItemData    `json:"item"`
 	Options      *client.GenOptions `json:"options"`
 	Words        int                `json:"words"`
 	Secret       []byte             `json:"secret"`
 	ClientID     string             `json:"client_id"`
 	ClientSecret string             `json:"client_secret"`
-	File         string             `json:"file"`
 	TakeOver     bool               `json:"take_over"`
 	Kind         string             `json:"kind"`
 	Channel      api.NotifyChannel  `json:"channel"`
 	Zone         string             `json:"zone"`
+	// File is the file that has come along with the parameters.
+	File []byte `json:"-"`
 }
 
 // twoFactorSecret is a new secret in the forms that the page shows it in.
@@ -192,54 +202,123 @@ func (c *core) askNotify(ask func() (api.NotifyStatus, error)) (*channels, error
 
 // backupInfo tells what is in a backup file.
 type backupInfo struct {
-	Email     string `json:"email"`
-	CreatedAt int64  `json:"created_at"`
-	Items     int    `json:"items"`
-	Trashed   int    `json:"trashed"`
-	Broken    int    `json:"broken"`
+	Email       string `json:"email"`
+	CreatedAt   int64  `json:"created_at"`
+	Items       int    `json:"items"`
+	Trashed     int    `json:"trashed"`
+	Broken      int    `json:"broken"`
+	Files       int    `json:"files"`
+	FilesBroken int    `json:"files_broken"`
 }
 
 func describe(b *client.Backup) backupInfo {
-	return backupInfo{Email: b.Snapshot.Account.Email, CreatedAt: b.Snapshot.CreatedAt, Items: b.Items, Trashed: b.Trashed, Broken: b.Broken}
+	return backupInfo{
+		Email: b.Snapshot.Account.Email, CreatedAt: b.Snapshot.CreatedAt, Items: b.Items, Trashed: b.Trashed, Broken: b.Broken,
+		Files: b.Files, FilesBroken: b.FilesBroken,
+	}
 }
 
-// exported is an export, ready to be saved.
+// exported tells what is in an export.
 type exported struct {
-	Content string `json:"content"`
-	Items   int    `json:"items"`
-	Broken  int    `json:"broken"`
+	Items        int `json:"items"`
+	Broken       int `json:"broken"`
+	Files        int `json:"files"`
+	FilesMissing int `json:"files_missing"`
 }
 
 // export writes the vault to a file. Without a password for the file it is readable.
-func (c *core) export(ctx context.Context, password, filePassword string) (*exported, error) {
-	if err := c.vault.CheckPassword(password); err != nil {
+func (c *core) export(ctx context.Context, password, filePassword string) (any, error) {
+	v := c.vault
+	if err := v.CheckPassword(password); err != nil {
 		return nil, err
+	}
+	if filePassword != "" {
+		if err := checkPassword(filePassword, v.State.Email); err != nil {
+			return nil, err
+		}
+	}
+	// A session that was revoked gets nothing. A server that is down must not keep the
+	// owner from saving what is on the screen.
+	var offline error = &client.UnreachableError{Err: errors.New("this is only a copy")}
+	if !c.detached {
+		if offline = c.reach(ctx); offline != nil && !client.IsUnreachable(offline) {
+			return nil, offline
+		}
 	}
 	var out *client.Export
 	var err error
 	if filePassword != "" {
-		if err := checkPassword(filePassword, c.vault.State.Email); err != nil {
-			return nil, err
-		}
-		out, err = c.vault.Export(filePassword)
+		out, err = v.Export(filePassword, func(id string) ([]byte, error) {
+			if offline != nil {
+				return nil, offline
+			}
+			return c.fetch(ctx, id)
+		})
 	} else {
-		out, err = c.vault.ExportPlain()
+		out, err = v.ExportPlain()
 	}
 	if err != nil {
 		return nil, err
 	}
-	// A session that was revoked gets nothing. A server that is down must not keep the
-	// owner from saving what is on the screen.
-	if !c.detached {
-		err := c.reach(ctx)
-		if err == nil {
-			err = c.vault.ReportExport(ctx, filePassword != "")
-		}
-		if err != nil && !client.IsUnreachable(err) {
+	if offline == nil {
+		if err := v.ReportExport(ctx, filePassword != ""); err != nil && !client.IsUnreachable(err) {
 			return nil, err
 		}
 	}
-	return &exported{Content: string(out.Data), Items: out.Items, Broken: out.Broken}, nil
+	return bridge.File{
+		Info:    exported{Items: out.Items, Broken: out.Broken, Files: out.Files, FilesMissing: out.FilesMissing},
+		Content: out.Data,
+	}, nil
+}
+
+// ---- attachments ----
+
+// fetch gets the content of an attachment, still encrypted.
+func (c *core) fetch(ctx context.Context, id string) ([]byte, error) {
+	return away(c, func() ([]byte, error) { return c.api.Attachment(ctx, id) })
+}
+
+// send brings an attachment to the server. If the vault was closed in the meantime, there
+// is nothing to attach it to any more.
+func (c *core) send(ctx context.Context, up *client.Upload) error {
+	v := c.vault
+	_, err := away(c, func() (any, error) { return nil, up.Send(ctx, c.api) })
+	if err == nil && c.vault != v {
+		err = client.ErrLocked
+	}
+	return err
+}
+
+// attach encrypts a file and gives it to an item.
+func (c *core) attach(ctx context.Context, id, name string, content []byte) (*client.Entry, error) {
+	v := c.vault
+	up, err := v.NewUpload(name, content)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.send(ctx, up); err != nil {
+		return nil, err
+	}
+	return v.Attach(ctx, id, up)
+}
+
+// attachment returns the content of one of an item's files.
+func (c *core) attachment(ctx context.Context, itemID, id string) (any, error) {
+	v := c.vault
+	e, err := v.Find(itemID, true)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(e.Attachments, func(a client.Attachment) bool { return a.ID == id })
+	if i < 0 {
+		return nil, client.ErrNotFound
+	}
+	sealed, err := c.fetch(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	content, err := v.OpenAttachment(e.Attachments[i], sealed)
+	return bridge.File{Content: content}, err
 }
 
 // away lets go of the vault while work waits for the network, so that the rest of it can
@@ -251,7 +330,8 @@ func away[T any](c *core, work func() (T, error)) (T, error) {
 }
 
 // call answers the page, and brings the copy in this browser up to date if there is one.
-func (c *core) call(ctx context.Context, method string, a args) (any, error) {
+func (c *core) call(ctx context.Context, method string, a args, file []byte) (any, error) {
+	a.File = file
 	out, err := c.answer(ctx, method, a)
 	c.keep()
 	return out, err
@@ -275,13 +355,13 @@ func (c *core) answer(ctx context.Context, method string, a args) (any, error) {
 		}
 		return nil, client.Setup(ctx, c.api, a.Email, a.Password, a.Token)
 	case "checkBackup":
-		b, err := client.OpenBackup([]byte(a.File), a.Password)
+		b, err := client.OpenBackup(a.File, a.Password)
 		if err != nil {
 			return nil, err
 		}
 		return describe(b), nil
 	case "recover":
-		b, err := client.OpenBackup([]byte(a.File), a.Password)
+		b, err := client.OpenBackup(a.File, a.Password)
 		if err != nil {
 			return nil, err
 		}
@@ -370,6 +450,12 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 		return v.Change(ctx, a.ID, func(d *client.ItemData) { d.Password = a.Password })
 	case "forgetHistory":
 		return v.ForgetHistory(ctx, a.ID)
+	case "attach":
+		return c.attach(ctx, a.ID, a.Name, a.File)
+	case "attachment":
+		return c.attachment(ctx, a.ID, a.Attachment)
+	case "detach":
+		return v.Detach(ctx, a.ID, a.Attachment)
 	case "trash":
 		return nil, v.Trash(ctx, a.ID)
 	case "restore":
@@ -408,7 +494,10 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 	case "backupNow":
 		return away(c, func() (any, error) { return c.api.BackupNow(ctx) })
 	case "latestBackup":
-		return away(c, func() (any, error) { return c.api.LatestBackup(ctx) })
+		return away(c, func() (any, error) {
+			name, content, err := c.api.LatestBackup(ctx)
+			return bridge.File{Info: map[string]string{"name": name}, Content: content}, err
+		})
 	case "connectDrive":
 		return v.ConnectDrive(ctx, a.Password, a.ClientID, a.ClientSecret)
 	case "disconnectDrive":
@@ -432,7 +521,7 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 		if err := c.sync(ctx); err != nil {
 			return nil, err
 		}
-		im, err := v.ReadImport([]byte(a.File), a.Password)
+		im, err := v.ReadImport(a.File, a.Password)
 		if err != nil {
 			return nil, err
 		}
@@ -444,7 +533,7 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 		}
 		im := c.pending
 		c.pending = nil
-		return v.Import(ctx, im)
+		return v.Import(ctx, im, func(up *client.Upload) error { return c.send(ctx, up) })
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

@@ -62,21 +62,29 @@ export async function busy(button, label, action, onError) {
   }
 }
 
-/** Asks for confirmation in a dialog. Resolves to true when the user agrees. */
-export function confirmDialog({ title, body, action, danger = false }) {
+/** Opens an element as a dialog, and removes it once it is closed. */
+export function openDialog(dialog, closed) {
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    closed?.(dialog.returnValue);
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/**
+ * Asks for confirmation in a dialog. Resolves to true when the user agrees. With an
+ * alternative there are two ways to go on, true and false; null means neither.
+ */
+export function confirmDialog({ title, body, action, alternative, danger = false }) {
   return new Promise((resolve) => {
-    const dialog = h('dialog', { 'aria-labelledby': 'dialog-title' },
+    openDialog(h('dialog', { 'aria-labelledby': 'dialog-title' },
       h('form', { method: 'dialog' },
         h('h2', { id: 'dialog-title' }, title),
         body && h('p', {}, body),
         h('div', { class: 'actions' },
           h('button', { class: danger ? 'solid danger' : 'solid', value: 'yes' }, action),
-          h('button', { class: 'plain', value: 'no' }, 'Batal'))));
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(dialog.returnValue === 'yes');
-    });
-    document.body.append(dialog);
-    dialog.showModal();
+          h('button', { class: 'plain', value: 'no' }, alternative ?? 'Batal')))),
+    (answer) => resolve(answer === 'yes' || (alternative && !answer ? null : false)));
   });
 }

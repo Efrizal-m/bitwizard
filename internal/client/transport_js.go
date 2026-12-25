@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"syscall/js"
 	"time"
@@ -36,15 +35,17 @@ func NewExtensionAPI(server string) (*API, error) {
 
 func (a *API) cookieSession() bool { return a.cookies }
 
-func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
+// exchange sends a request with these parts as its body, one after another, and returns the
+// body of the answer.
+func (a *API) exchange(ctx context.Context, limit time.Duration, method, path, contentType string, body ...[]byte) ([]byte, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(deadline))
 	}
 	if limit < time.Millisecond {
-		return &UnreachableError{Err: context.DeadlineExceeded}
+		return nil, &UnreachableError{Err: context.DeadlineExceeded}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	headers := map[string]any{}
 	opts := map[string]any{
@@ -57,30 +58,41 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 	if a.Token != "" {
 		headers["Authorization"] = "Bearer " + a.Token
 	}
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		opts["body"] = string(raw)
-		headers["Content-Type"] = "application/json"
+	if len(body) > 0 {
+		opts["body"] = joined(body)
+	}
+	if contentType != "" {
+		headers["Content-Type"] = contentType
 	}
 	resp, err := promise.Await(js.Global().Call("fetch", a.BaseURL+path, opts))
 	if err != nil {
-		return &UnreachableError{Err: err}
+		return nil, &UnreachableError{Err: err}
 	}
-	text, err := promise.Await(resp.Call("text"))
+	buffer, err := promise.Await(resp.Call("arrayBuffer"))
 	if err != nil {
-		return &UnreachableError{Err: err}
+		return nil, &UnreachableError{Err: err}
 	}
-	body := []byte(text.String())
+	content := js.Global().Get("Uint8Array").New(buffer)
+	answer := make([]byte, content.Length())
+	js.CopyBytesToGo(answer, content)
 	if status := resp.Get("status").Int(); status >= 400 {
-		return decodeError(status, body)
+		return nil, decodeError(status, answer)
 	}
-	if out == nil {
-		return nil
+	return answer, nil
+}
+
+// joined copies the parts into one JavaScript array.
+func joined(parts [][]byte) js.Value {
+	size := 0
+	for _, part := range parts {
+		size += len(part)
 	}
-	return json.Unmarshal(body, out)
+	out := js.Global().Get("Uint8Array").New(size)
+	at := 0
+	for _, part := range parts {
+		at += js.CopyBytesToJS(out.Call("subarray", at), part)
+	}
+	return out
 }
 
 // getText fetches a text from another server, without telling it more than it must know.

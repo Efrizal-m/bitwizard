@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -31,6 +32,8 @@ type fakeGoogle struct {
 	sessions map[string]*gfile
 	nextID   int
 	requests []string
+	size     string // what the list says about every file, if set
+	spoil    bool   // uploads get damaged
 	// trouble, if set, may answer a request before the fake does.
 	trouble func(w http.ResponseWriter, r *http.Request) bool
 }
@@ -174,9 +177,16 @@ func (g *fakeGoogle) list(w http.ResponseWriter, r *http.Request) {
 		page["nextPageToken"] = strconv.Itoa(end)
 		ids = ids[:end]
 	}
+	// Google says nothing about a file that it was not asked for.
+	wanted := strings.Split(regexp.MustCompile(`files\((.*)\)`).FindStringSubmatch(r.FormValue("fields"))[1], ",")
 	files := []map[string]any{}
 	for _, id := range ids[start:] {
-		files = append(files, describe(g.files[id]))
+		f := describe(g.files[id])
+		if g.size != "" {
+			f["size"] = g.size
+		}
+		maps.DeleteFunc(f, func(name string, _ any) bool { return !slices.Contains(wanted, name) })
+		files = append(files, f)
 	}
 	page["files"] = files
 	reply(w, 200, page)
@@ -254,6 +264,9 @@ func (g *fakeGoogle) finishUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.data, _ = io.ReadAll(r.Body)
+	if g.spoil {
+		f.data[len(f.data)/2] ^= 1
+	}
 	if f.id == "" {
 		g.add(f)
 	}

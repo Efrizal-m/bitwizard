@@ -80,11 +80,11 @@ func TestARehearsalLeavesGoogleDriveAlone(t *testing.T) {
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
 		t.Fatalf("backup: %+v, %v", s, err)
 	}
-	file, err := v.API.LatestBackup(ctx)
+	_, file, err := v.API.LatestBackup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := OpenBackup([]byte(file.Content), testPassword)
+	b, err := OpenBackup(file, testPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestNotificationsMoveToTheNewServer(t *testing.T) {
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
 		t.Fatalf("backup: %+v, %v", s, err)
 	}
-	file, err := v.API.LatestBackup(ctx)
+	_, file, err := v.API.LatestBackup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := OpenBackup([]byte(file.Content), testPassword)
+	b, err := OpenBackup(file, testPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,16 +189,16 @@ func TestRecoverAVaultOnANewServer(t *testing.T) {
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" || s.LastAt == 0 {
 		t.Fatalf("backup: %+v, %v", s, err)
 	}
-	file, err := v.API.LatestBackup(ctx)
+	_, file, err := v.API.LatestBackup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old.ts.Close() // the old server is gone
 
-	if _, err := OpenBackup([]byte(file.Content), "salah salah salah"); !errors.Is(err, ErrWrongPassword) {
+	if _, err := OpenBackup(file, "salah salah salah"); !errors.Is(err, ErrWrongPassword) {
 		t.Fatalf("open with a wrong password: %v", err)
 	}
-	b, err := OpenBackup([]byte(file.Content), testPassword)
+	b, err := OpenBackup(file, testPassword)
 	if err != nil || b.Items != 1 || b.Trashed != 1 || b.Broken != 0 {
 		t.Fatalf("backup = %+v, %v", b, err)
 	}
@@ -253,11 +253,11 @@ func TestBackupFollowsTheMasterPassword(t *testing.T) {
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
 		t.Fatalf("backup after a password change: %+v, %v", s, err)
 	}
-	file, _ := v.API.LatestBackup(ctx)
-	if _, err := OpenBackup([]byte(file.Content), testPassword); !errors.Is(err, ErrWrongPassword) {
+	_, file, _ := v.API.LatestBackup(ctx)
+	if _, err := OpenBackup(file, testPassword); !errors.Is(err, ErrWrongPassword) {
 		t.Errorf("the old password: %v", err)
 	}
-	if b, err := OpenBackup([]byte(file.Content), next); err != nil || b.Broken != 0 {
+	if b, err := OpenBackup(file, next); err != nil || b.Broken != 0 {
 		t.Errorf("the new password: %+v, %v", b, err)
 	}
 }
@@ -272,12 +272,12 @@ func TestDamagedAndForeignBackupFiles(t *testing.T) {
 	// Swap in a ciphertext that does not belong to the item, as a bad disk might.
 	blob := v.State.Items[item.ID].Blob
 	blob[len(blob)-1] ^= 1
-	if _, err := e.st.UpdateItem(ctx, v.State.UserID, item.ID, blob, 1, 0); err != nil {
+	if _, err := e.st.UpdateItem(ctx, v.State.UserID, item.ID, blob, nil, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	v.API.BackupNow(ctx)
-	file, _ := v.API.LatestBackup(ctx)
-	if b, err := OpenBackup([]byte(file.Content), testPassword); err != nil || b.Items != 2 || b.Broken != 1 {
+	_, file, _ := v.API.LatestBackup(ctx)
+	if b, err := OpenBackup(file, testPassword); err != nil || b.Items != 2 || b.Broken != 1 {
 		t.Errorf("backup with a broken item: %+v, %v", b, err)
 	}
 
@@ -285,14 +285,14 @@ func TestDamagedAndForeignBackupFiles(t *testing.T) {
 		_, err := OpenBackup([]byte(data), testPassword)
 		wantFileError(t, err, FileUnknown)
 	}
-	_, err := OpenBackup([]byte(file.Content[:len(file.Content)-7]), testPassword)
+	_, err := OpenBackup(file[:len(file)-7], testPassword)
 	wantFileError(t, err, FileDamaged)
-	export, err := v.Export("sepeda ungu melompati")
+	export, err := v.Export("sepeda ungu melompati", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = OpenBackup(export.Data, testPassword)
 	wantFileError(t, err, FileIsExport)
-	_, err = v.ReadImport([]byte(file.Content), testPassword)
+	_, err = v.ReadImport(file, testPassword)
 	wantFileError(t, err, FileIsBackup)
 }

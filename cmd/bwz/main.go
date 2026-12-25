@@ -46,11 +46,15 @@ Vault
   list       list items                    [--search TEXT] [--tag TAG] [--trash] [--json]
   get        show one item                 REF [--field NAME] [--show] [--json]
   add        add an item                   --name NAME [--username U] [--uri URL]... [--tag T]...
-                                           [--generate | --password-stdin] [--notes TEXT] [--note]
+                                           [--generate | --password-stdin] [--notes TEXT]
+                                           [--type login|note|card|identity] [--field NAME=VALUE]...
   edit       change an item                REF [same flags as add] [--favorite=true|false]
   history    show an item's former         REF [--show] [--json]
              passwords, use one again,     REF --use N
              or forget them                REF --forget
+  files      show an item's files,         REF [--json]
+             add some,                     REF --add FILE...
+             save one here, or delete it   REF --save N [--out FILE] | --delete N
   rm         move an item to the trash     REF [--purge]
   restore    take an item out of the trash REF
   health     find weak, reused or leaked   [--leaks] [--json]
@@ -98,7 +102,7 @@ func run(args []string) error {
 		"sessions": cmdSessions, "audit": cmdAudit, "notify": cmdNotify, "status": cmdStatus, "list": cmdList,
 		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "health": cmdHealth, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
-		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
+		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover, "files": cmdFiles,
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -554,7 +558,7 @@ func cmdList(ctx context.Context, args []string) error {
 		if *trash != (e.DeletedAt != nil) {
 			continue
 		}
-		hay := strings.ToLower(e.Name + "\n" + e.Username + "\n" + strings.Join(e.URIs, "\n"))
+		hay := strings.ToLower(e.Name + "\n" + e.Hint() + "\n" + strings.Join(e.URIs, "\n"))
 		tagged := *tag == ""
 		for _, t := range e.Tags {
 			tagged = tagged || strings.EqualFold(t, *tag)
@@ -567,16 +571,16 @@ func cmdList(ctx context.Context, args []string) error {
 		return printJSON(shown)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tUSERNAME\tTAGS\tCHANGED")
+	fmt.Fprintln(w, "ID\tNAME\tDETAIL\tTAGS\tCHANGED")
 	for _, e := range shown {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.ID[:8], e.Name, e.Username, strings.Join(e.Tags, ","), when(e.UpdatedAt))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.ID[:8], e.Name, e.Hint(), strings.Join(e.Tags, ","), when(e.UpdatedAt))
 	}
 	return w.Flush()
 }
 
 func cmdGet(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
-	field := fs.String("field", "", "print only this field: password, username, code (the current two-factor code), uri, notes, totp (its secret), name, id, or a custom field")
+	field := fs.String("field", "", "print only this field: password, username, code (the current two-factor code), uri, notes, totp (its secret), name, id, a custom field, or a part of a card or an identity ("+partNames()+")")
 	show := fs.Bool("show", false, "show secrets instead of masking them")
 	asJSON := fs.Bool("json", false, "print the decrypted item as JSON, secrets included")
 	ref, err := parse(fs, args, true)
@@ -607,6 +611,9 @@ func cmdGet(ctx context.Context, args []string) error {
 			"password": e.Password, "username": e.Username, "notes": e.Notes, "totp": e.TOTP,
 			"name": e.Name, "id": e.ID, "uri": strings.Join(e.URIs, "\n"), "tags": strings.Join(e.Tags, ","),
 		}
+		for _, p := range client.Parts[e.Type] {
+			values[p.Key] = e.Shown(p.Key)
+		}
 		v, ok := values[strings.ToLower(*field)]
 		for _, f := range e.Fields {
 			if !ok && strings.EqualFold(f.Name, *field) {
@@ -633,6 +640,15 @@ func cmdGet(ctx context.Context, args []string) error {
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "Name:\t%s\nType:\t%s\nID:\t%s\n", e.Name, e.Type, e.ID)
+	for _, p := range client.Parts[e.Type] {
+		value := e.Shown(p.Key)
+		if p.Hidden {
+			value = mask(value)
+		}
+		if value != "" {
+			fmt.Fprintf(w, "%s:\t%s\n", p.Label, strings.ReplaceAll(value, "\n", ", "))
+		}
+	}
 	for _, row := range [][2]string{
 		{"Username", e.Username}, {"Password", mask(e.Password)}, {"URL", strings.Join(e.URIs, ", ")},
 		{"Code", code}, {"TOTP", mask(e.TOTP)}, {"Tags", strings.Join(e.Tags, ", ")}, {"Notes", e.Notes},
@@ -652,16 +668,31 @@ func cmdGet(ctx context.Context, args []string) error {
 	if n := len(e.History); n > 0 {
 		fmt.Fprintf(w, "Former passwords:\t%d (see bwz history)\n", n)
 	}
+	if n := len(e.Attachments); n > 0 {
+		fmt.Fprintf(w, "Files:\t%d (see bwz files)\n", n)
+	}
 	if e.DeletedAt != nil {
 		fmt.Fprintf(w, "In trash since:\t%s\n", when(*e.DeletedAt))
 	}
 	return w.Flush()
 }
 
+// partNames lists what cards and identities have, for the help texts.
+func partNames() string {
+	var out []string
+	for _, kind := range []string{client.TypeCard, client.TypeIdentity} {
+		for _, p := range client.Parts[kind] {
+			out = append(out, p.Key)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // itemFlags are the flags shared by add and edit.
 type itemFlags struct {
 	fs                          *flag.FlagSet
 	name, username, notes, totp *string
+	kind                        *string
 	uris, tags, fields          listFlag
 	note, generate, stdin, show *bool
 	length                      *int
@@ -676,8 +707,9 @@ func newItemFlags(cmd string) *itemFlags {
 	f.totp = f.fs.String("totp", "", "TOTP secret, as base32 text or an otpauth:// address")
 	f.fs.Var(&f.uris, "uri", "URL the login belongs to (repeatable)")
 	f.fs.Var(&f.tags, "tag", "tag (repeatable)")
-	f.fs.Var(&f.fields, "field", "custom hidden field as name=value (repeatable)")
-	f.note = f.fs.Bool("note", false, "make this a secure note instead of a login")
+	f.fs.Var(&f.fields, "field", "custom hidden field as name=value, or a part of a card or an identity: "+partNames()+" (repeatable)")
+	f.kind = f.fs.String("type", client.TypeLogin, "what kind of item this is: login, note, card or identity")
+	f.note = f.fs.Bool("note", false, "the same as --type note")
 	f.generate = f.fs.Bool("generate", false, "generate a random password")
 	f.length = f.fs.Int("length", 20, "length of the generated password")
 	f.stdin = f.fs.Bool("password-stdin", false, "read the item's password from standard input")
@@ -716,18 +748,24 @@ func (f *itemFlags) apply(d *client.ItemData, isNew bool) error {
 	if set("favorite") {
 		d.Favorite = *f.favorite
 	}
+	if set("type") {
+		d.Type = *f.kind
+	}
 	if set("note") && *f.note {
 		d.Type = client.TypeNote
 	}
-	if set("field") {
-		d.Fields = nil
-		for _, kv := range f.fields {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok || k == "" {
-				return fmt.Errorf("--field %q is not name=value", kv)
-			}
-			d.Fields = append(d.Fields, client.Field{Name: k, Value: v, Hidden: true})
+	var custom []client.Field
+	for _, kv := range f.fields {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			return fmt.Errorf("--field %q is not name=value", kv)
 		}
+		if !d.SetPart(k, v) {
+			custom = append(custom, client.Field{Name: k, Value: v, Hidden: true})
+		}
+	}
+	if custom != nil {
+		d.Fields = custom
 	}
 	switch {
 	case *f.generate && *f.stdin:
@@ -744,7 +782,7 @@ func (f *itemFlags) apply(d *client.ItemData, isNew bool) error {
 			return fmt.Errorf("reading the password from standard input: %w", err)
 		}
 		d.Password = strings.TrimRight(line, "\r\n")
-	case isNew && d.Type != client.TypeNote && term.IsTerminal(int(os.Stdin.Fd())):
+	case isNew && d.Type == client.TypeLogin && term.IsTerminal(int(os.Stdin.Fd())):
 		pw, err := readSecret("Password for this item (leave empty for none): ")
 		if err != nil {
 			return err

@@ -190,6 +190,8 @@ func TestRequestsWithoutAValidSessionAreRejected(t *testing.T) {
 		{http.MethodPost, api.Prefix + "/items/batch"},
 		{http.MethodPut, api.Prefix + "/items/" + vaultcrypto.NewID()},
 		{http.MethodDelete, api.Prefix + "/items/" + vaultcrypto.NewID()},
+		{http.MethodPut, api.Prefix + "/attachments/" + vaultcrypto.NewID()},
+		{http.MethodGet, api.Prefix + "/attachments/" + vaultcrypto.NewID()},
 		{http.MethodGet, api.Prefix + "/session"},
 		{http.MethodGet, api.Prefix + "/sessions"},
 		{http.MethodDelete, api.Prefix + "/sessions"},
@@ -205,6 +207,7 @@ func TestRequestsWithoutAValidSessionAreRejected(t *testing.T) {
 		{http.MethodPost, api.Prefix + "/backup"},
 		{http.MethodPut, api.Prefix + "/backup/key"},
 		{http.MethodGet, api.Prefix + "/backup/latest"},
+		{http.MethodGet, api.Prefix + "/backup/latest/file"},
 		{http.MethodPost, api.Prefix + "/backup/drive"},
 		{http.MethodPost, api.Prefix + "/backup/drive/disconnect"},
 	} {
@@ -460,7 +463,7 @@ func TestMaintenancePurgesOldTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := vaultcrypto.NewID()
-	st.CreateItem(ctx, u.ID, id, []byte("ciphertext"), now.UnixMilli())
+	st.CreateItem(ctx, u.ID, store.NewItem{ID: id, Blob: []byte("ciphertext")}, now.UnixMilli())
 	st.TrashItem(ctx, u.ID, id, 1, now.UnixMilli())
 
 	*now = now.Add(trashRetention - time.Hour)

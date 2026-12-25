@@ -17,6 +17,13 @@ const (
 	MaxBulkSize = 64 * 1024 * 1024
 	// MaxBatchItems is how many items one batch may create.
 	MaxBatchItems = 5000
+	// MaxAttachmentSize and MaxAttachmentTotal are for encrypted attachments. They have room
+	// for files of 10 MB, and 50 MB of them, with what encryption adds. Every backup holds
+	// all attachments, so there is a limit to what is sensible.
+	MaxAttachmentSize  = 10_300_000
+	MaxAttachmentTotal = 52_000_000
+	// MaxItemAttachments is how many attachments one item may have.
+	MaxItemAttachments = 100
 )
 
 // Error codes returned in Error.Code.
@@ -32,6 +39,10 @@ const (
 	CodeInitialized    = "already_initialized"
 	CodeCrossOrigin    = "cross_origin"
 	CodeInternal       = "internal"
+
+	CodeAttachmentSize    = "attachment_size"    // larger than MaxAttachmentSize
+	CodeAttachmentsFull   = "attachments_full"   // no room left for another attachment
+	CodeAttachmentMissing = "attachment_missing" // an item was to have an attachment that is not there
 
 	// The master password was right, but the account also wants a two-factor code.
 	CodeTOTPRequired = "totp_required"
@@ -151,9 +162,15 @@ type Item struct {
 	Purged bool `json:"purged,omitempty"`
 }
 
+// An attachment is stored with PUT /attachments/{id}, whose body is the bare ciphertext, and
+// fetched with GET. Then an item has to take it: every change to an item can name all the
+// attachments that it has from now on. One that no item takes is deleted after a while,
+// and so is one that its item does not name any more.
+
 type CreateItemRequest struct {
-	ID   string `json:"id"`
-	Blob []byte `json:"blob"`
+	ID          string   `json:"id"`
+	Blob        []byte   `json:"blob"`
+	Attachments []string `json:"attachments,omitempty"`
 }
 
 // CreateItemsRequest creates many items at once, all of them or none.
@@ -171,6 +188,8 @@ type CreateItemsResponse struct {
 type UpdateItemRequest struct {
 	Blob    []byte `json:"blob"`
 	BaseRev int64  `json:"base_rev"`
+	// Attachments is left out by clients that do not change them. An empty list deletes all.
+	Attachments []string `json:"attachments,omitzero"`
 }
 
 // RevRequest carries the expected revision for trash, restore and purge.
@@ -430,6 +449,17 @@ type Snapshot struct {
 	Audit         []AuditEvent     `json:"audit,omitempty"`
 	Drive         *DriveConnection `json:"drive,omitempty"`
 	Notify        *NotifyConfig    `json:"notify,omitempty"`
+	// Attachments lists the parts of the backup file, in the same order.
+	Attachments []SnapshotAttachment `json:"attachments,omitempty"`
+}
+
+// SnapshotAttachment describes an attachment. Its content is not in the snapshot, but in
+// the file next to it; see vaultcrypto.SealedFile.
+type SnapshotAttachment struct {
+	ID        string `json:"id"`
+	ItemID    string `json:"item_id"`
+	Size      int64  `json:"size"` // of the ciphertext
+	CreatedAt int64  `json:"created_at"`
 }
 
 type SnapshotAccount struct {
@@ -468,6 +498,9 @@ type DriveConnection struct {
 // RecoverRequest fills a new server from a backup. The client has decrypted the backup
 // with the master password, which the server never sees. Like SetupRequest it needs the
 // setup token and is refused once there is an account.
+//
+// If the snapshot lists attachments, their lines from the backup file follow in the body
+// of the request, after a line end.
 type RecoverRequest struct {
 	SetupToken string   `json:"setup_token"`
 	Snapshot   Snapshot `json:"snapshot"`

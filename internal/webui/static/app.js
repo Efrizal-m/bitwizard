@@ -60,15 +60,14 @@ const app = {
   dirty: false,
 
   /** Like vault.call, but an expired session leads back to the login screen. */
-  call: (method, params) => guard(app.vault.call(method, params)),
+  call: (method, params, file) => guard(app.vault.call(method, params, file)),
 
   report(err) {
     if (err.code !== 'reset') app.notify(explain(err));
   },
 
-  notify(text, { undo, countdown } = {}) {
+  notify(text, { undo, countdown, duration = countdown ?? 8000 } = {}) {
     clearTimeout(noticeTimer);
-    const duration = countdown ?? 8000;
     // A tap takes it away, because on a phone it can cover a button for quite a while.
     notice.replaceChildren(h('div', { class: countdown ? 'note counting' : 'note', onclick: () => notice.replaceChildren() },
       h('span', {}, text),
@@ -86,7 +85,9 @@ const app = {
     }
   },
 
-  copyPassword: (id) => app.copy('Password', app.call('get', { id }).then((entry) => entry.password)),
+  /** Copies what an item is most often opened for: a password, or the number of a card. */
+  copyQuick: ({ id, type }) => app.copy(type === 'card' ? 'Nomor kartu' : 'Password',
+    app.call('get', { id }).then((entry) => (type === 'card' ? entry.details.number : entry.password))),
 
   /** Opens the vault with the master password: from the copy at once, or with the server. */
   async unlock(password) {
@@ -221,6 +222,23 @@ const app = {
     app.notify(`Password lama ${entry.name} sudah dihapus.`);
   },
 
+  /** Gives an item a file. The page still has to show it: see reopen. */
+  attach: (entry, file) => mutate('attach', { id: entry.id, name: file.name }, file),
+
+  async detach(entry, file) {
+    await mutate('detach', { id: entry.id, attachment: file.id });
+    await app.reopen(entry);
+    app.notify(`${file.name} dihapus.`);
+  },
+
+  /** Shows an item again after a change, unless the user is somewhere else by now. */
+  async reopen(entry) {
+    if (app.route?.name !== 'item' || app.route.id !== entry.id) return;
+    const { scrollTop } = leaf;
+    await showRoute();
+    if (leaf) leaf.scrollTop = scrollTop;
+  },
+
   async trash(entry) {
     await mutate('trash', { id: entry.id });
     location.hash = '#/';
@@ -327,9 +345,9 @@ function tellServer() {
 }
 
 /** Changes an item and brings the list up to date, also when the change was refused. */
-async function mutate(method, params) {
+async function mutate(method, params, file) {
   try {
-    return await app.call(method, params);
+    return await app.call(method, params, file);
   } finally {
     await showList();
   }

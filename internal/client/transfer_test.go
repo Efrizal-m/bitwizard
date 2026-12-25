@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,11 +38,11 @@ func TestImportFromBitwarden(t *testing.T) {
 		t.Fatal(err)
 	}
 	im := readImport(t, v, string(raw), "")
-	if im.Source != SourceBitwarden || im.Logins != 2 || im.Notes != 6 || im.Converted != 5 || im.Duplicates != 1 ||
+	if im.Source != SourceBitwarden || im.Logins != 2 || im.Notes != 4 || im.Cards != 1 || im.Identities != 1 || im.Converted != 3 || im.Duplicates != 1 ||
 		!reflect.DeepEqual(im.Passkeys, []string{"GitHub"}) || len(im.TooLarge) != 0 {
 		t.Errorf("import = %+v", im)
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != 8 {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != 8 {
 		t.Fatalf("imported %d, %v", n, err)
 	}
 
@@ -66,17 +67,17 @@ func TestImportFromBitwarden(t *testing.T) {
 	}
 	for name, want := range map[string]ItemData{
 		"Kode wifi": {Notes: "tamu: 12345"},
-		"Visa": {Tags: []string{"Keluarga/Anak", "kartu"}, Fields: []Field{{"Nama di kartu", "Budi", false}, {"Jenis kartu", "Visa", false},
-			{"Nomor kartu", "4242424242424242", true}, {"Berlaku sampai bulan", "4", false}, {"Berlaku sampai tahun", "2030", false}, {"Kode keamanan", "123", true}}},
-		"KTP": {Tags: []string{"identitas"}, Fields: []Field{{"Sapaan", "Mr", false}, {"Nama depan", "Budi", false},
-			{"Nomor identitas", "3174000000000001", true}, {"Telepon", "0812", false}}},
+		"Visa": {Type: TypeCard, Tags: []string{"Keluarga/Anak"}, Details: map[string]string{
+			"holder": "Budi", "number": "4242424242424242", "expires": "2030-04", "code": "123"}},
+		"KTP": {Type: TypeIdentity, Fields: []Field{{"Sapaan", "Mr", false}}, Details: map[string]string{
+			"full_name": "Budi", "national_id": "3174000000000001", "phone": "0812"}},
 		"Laptop SSH": {Tags: []string{"kunci-ssh"}, Fields: []Field{{"Kunci privat", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n", true},
 			{"Kunci publik", "ssh-ed25519 AAAA", false}, {"Sidik jari kunci", "SHA256:xyz", false}}},
 		"Rekening": {Tags: []string{"rekening"}, Fields: []Field{{"Bank", "BCA", false}, {"Nomor rekening", "0001234567", true}, {"PIN", "9876", true}}},
 		// A kind that is not known yet loses nothing, and all of it is treated as secret.
 		"Jenis masa depan": {Tags: []string{"lain"}, Fields: []Field{{"secret Thing", "x-1", true}, {"count", "3", true}, {"nested", `{"a":1}`, true}}},
 	} {
-		want.V, want.Type, want.Name = 1, TypeNote, name
+		want.V, want.Type, want.Name = 1, cmp.Or(want.Type, TypeNote), name
 		if got := find(name); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", name, got, want)
 		}
@@ -147,7 +148,7 @@ func TestImportFromBrowsers(t *testing.T) {
 func TestFilesThatCannotBeImported(t *testing.T) {
 	_, v := signedIn(t)
 	for data, code := range map[string]string{
-		"": FileEmpty, "halo dunia": FileUnknown, "a,b,c\n1,2,3\n": FileUnknown, "\x89PNG\x00\xff": FileUnknown,
+		"": FileEmpty, "halo dunia": FileUnknown, "a,b,c\n1,2,3\n": FileUnknown, "\x89PNG\x00\xff": FileUnknown, "PK\x03\x04\x14\x00": FileZip,
 		"name,url,username,password,note\n":       FileEmpty,
 		"name,url,username,password\n\"a,b,c,d\n": FileDamaged,
 		"{": FileDamaged, `{"a":1}`: FileUnknown,
@@ -179,7 +180,7 @@ func TestLargeImports(t *testing.T) {
 	if !reflect.DeepEqual(im.TooLarge, []string{"Terlalu besar"}) || len(im.Items) != api.MaxBatchItems+201 {
 		t.Fatalf("too large: %v, %d items", im.TooLarge, len(im.Items))
 	}
-	if n, err := v.Import(ctx, im); err != nil || n != len(im.Items) {
+	if n, err := v.Import(ctx, im, sender(v)); err != nil || n != len(im.Items) {
 		t.Fatalf("imported %d, %v", n, err)
 	}
 	other := e.login("phone")
@@ -193,17 +194,17 @@ func TestEncryptedExportRoundTrip(t *testing.T) {
 	_, v := signedIn(t)
 	raw, _ := os.ReadFile("testdata/bitwarden.json")
 	im := readImport(t, v, string(raw), "")
-	if _, err := v.Import(ctx, im); err != nil {
+	if _, err := v.Import(ctx, im, sender(v)); err != nil {
 		t.Fatal(err)
 	}
 	gone, _ := v.Add(ctx, ItemData{Name: "Di sampah"})
 	v.Trash(ctx, gone.ID)
 
-	if _, err := v.Export("pendek"); err == nil {
+	if _, err := v.Export("pendek", nil); err == nil {
 		t.Error("a weak export password was accepted")
 	}
 	const password = "sepeda ungu melompati awan"
-	out, err := v.Export(password)
+	out, err := v.Export(password, nil)
 	if err != nil || out.Items != 8 || out.Broken != 0 {
 		t.Fatalf("export: %+v, %v", out, err)
 	}
@@ -223,7 +224,7 @@ func TestEncryptedExportRoundTrip(t *testing.T) {
 	if back.Source != SourceBitwizard || len(back.Items) != 8 {
 		t.Fatalf("read back: %+v", back)
 	}
-	if _, err := other.Import(ctx, back); err != nil {
+	if _, err := other.Import(ctx, back, sender(other)); err != nil {
 		t.Fatal(err)
 	}
 	if a, b := contents(t, v), contents(t, other); !reflect.DeepEqual(a, b) {
@@ -251,13 +252,19 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 			History: []OldPassword{{"p2", 1748736000000}, {"p1", 1735689600123}}},
 		{Name: "Tanpa apa-apa"},
 		{Type: TypeNote, Name: "Catatan", Notes: "isi", Tags: []string{"kerja"}},
+		{Type: TypeCard, Name: "Debit", Fields: []Field{{"PIN", "yang lain", true}}, Details: map[string]string{
+			"holder": "BUDI SANTOSO", "number": "5264 2200 0000 0009", "expires": "7/28", "code": "123", "pin": "654321"}},
+		{Type: TypeCard, Name: "Kartu kosong"},
+		{Type: TypeIdentity, Name: "Data diri", Details: map[string]string{
+			"full_name": " Budi  Agung Santoso ", "national_id": "3174000000000001", "birth_date": "1990-07-21", "phone": "0812", "email": "budi@example.com",
+			"address": "Jl. Mawar No. 5\n\n RT 01/02 \nKebayoran Baru\nJakarta Selatan 12110\n", "tax_id": "09.254.294.3-407.000", "passport": "C1234567", "license": "1234-5678"}},
 	} {
 		if _, err := v.Add(ctx, d); err != nil {
 			t.Fatal(err)
 		}
 	}
 	out, err := v.ExportPlain()
-	if err != nil || out.Items != 3 {
+	if err != nil || out.Items != 6 {
 		t.Fatalf("export: %+v, %v", out, err)
 	}
 	// Read it the way Bitwarden does: only the names it knows, with its types.
@@ -269,7 +276,7 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 	if err := json.Unmarshal(out.Data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Encrypted == nil || *doc.Encrypted || len(doc.Folders) != 1 || doc.Folders[0].Name != "kerja" || len(doc.Items) != 3 {
+	if doc.Encrypted == nil || *doc.Encrypted || len(doc.Folders) != 1 || doc.Folders[0].Name != "kerja" || len(doc.Items) != 6 {
 		t.Fatalf("document: %s", out.Data)
 	}
 	byName := map[string]map[string]any{}
@@ -294,11 +301,25 @@ func TestPlainExportIsABitwardenFile(t *testing.T) {
 	if note := byName["Catatan"]; note["type"] != 2.0 || note["secureNote"] == nil || note["login"] != nil {
 		t.Errorf("note: %v", note)
 	}
+	if card := byName["Debit"]; card["type"] != 3.0 || card["login"] != nil || !reflect.DeepEqual(card["card"], map[string]any{
+		"cardholderName": "BUDI SANTOSO", "brand": "Mastercard", "number": "5264220000000009", "expMonth": "7", "expYear": "2028", "code": "123"}) ||
+		!reflect.DeepEqual(card["fields"].([]any)[0], map[string]any{"name": "PIN", "value": "654321", "type": 1.0}) {
+		t.Errorf("card: %v", card)
+	}
+	if bare := byName["Kartu kosong"]; bare["type"] != 3.0 || !reflect.DeepEqual(bare["card"], map[string]any{}) {
+		t.Errorf("empty card: %v", bare)
+	}
+	if id := byName["Data diri"]; id["type"] != 4.0 || !reflect.DeepEqual(id["identity"], map[string]any{
+		"firstName": "Budi Agung", "lastName": "Santoso", "ssn": "3174000000000001", "phone": "0812", "email": "budi@example.com",
+		"address1": "Jl. Mawar No. 5", "address2": "RT 01/02", "address3": "Kebayoran Baru\nJakarta Selatan 12110", "passportNumber": "C1234567", "licenseNumber": "1234-5678"}) ||
+		len(id["fields"].([]any)) != 2 {
+		t.Errorf("identity: %v", id)
+	}
 
 	// And our own import gets all of it back, including the second tag.
 	_, other := signedIn(t)
 	back := readImport(t, other, string(out.Data), "")
-	if _, err := other.Import(ctx, back); err != nil {
+	if _, err := other.Import(ctx, back, sender(other)); err != nil {
 		t.Fatal(err)
 	}
 	if a, b := contents(t, v), contents(t, other); !reflect.DeepEqual(a, b) {

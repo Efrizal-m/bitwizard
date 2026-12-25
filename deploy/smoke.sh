@@ -94,6 +94,19 @@ step "the password that was replaced is still known"
 [ "$(bwz laptop history "Smoke Login" --show | awk 'NR == 2 { print $NF }')" = "$generated" ] || fail "it is not in the history"
 bwz laptop health | grep "Passwords checked: 1. Nothing is wrong" || fail "unexpected report about the passwords"
 
+step "a card with a file on the laptop, read on the phone"
+bwz laptop add --type card --name "Smoke Card" --field "number=4111 1111 1111 1111" --field expires=07/99
+bwz phone list | grep "Smoke Card" | grep "Visa .* 1111" || fail "the card does not look like one on the phone"
+head -c 3000000 /dev/urandom >"$WORK/smoke-scan.bin"
+printf '%s\n' "$SECRET" >"$WORK/smoke-codes.txt"
+bwz laptop files "Smoke Card" --add "$WORK/smoke-scan.bin" --add "$WORK/smoke-codes.txt"
+bwz phone files "Smoke Card" --save smoke-scan.bin --out "$WORK/got.bin"
+cmp "$WORK/smoke-scan.bin" "$WORK/got.bin" || fail "the phone received a different file"
+[ "$(bwz phone files "Smoke Card" --save 2 --out -)" = "$SECRET" ] || fail "the phone received a different text"
+if bwz phone files "Smoke Card" --save 2 --out "$WORK/got.bin" 2>/dev/null; then
+	fail "a file on this computer was overwritten"
+fi
+
 step "trash and restore"
 bwz laptop rm "Smoke Login"
 bwz phone list --trash | grep -q "Smoke Login" || fail "trashed item missing from the phone's trash"
@@ -114,7 +127,9 @@ bwz laptop sessions | grep -c -E 'laptop|phone' | grep -qx 2 || fail "expected t
 step "back up, and test the file"
 bwz laptop backup --now --download "$WORK/backup.bitwizard"
 cmp "$WORK/backup.bitwizard" "$WORK"/data/backups/bitwizard-*.bitwizard || fail "the downloaded backup is not the one on the server"
-bwz spare recover "$WORK/backup.bitwizard" --check | grep "1 items, and 0 in the trash" || fail "the backup does not hold the vault"
+bwz spare recover "$WORK/backup.bitwizard" --check >"$WORK/check"
+grep "2 items, and 0 in the trash" "$WORK/check" || fail "the backup does not hold the vault"
+grep "They have 2 files, of which 0 are missing" "$WORK/check" || fail "the backup does not hold the files"
 
 step "read the local copy while the server is down"
 stop_server
@@ -125,18 +140,21 @@ start_server recovered
 bwz spare recover "$WORK/backup.bitwizard" --server "$URL" --setup-token-file "$WORK/recovered/setup-token"
 bwz spare login --server "$URL" --email smoke@example.com --device spare
 [ "$(bwz spare get "Smoke Login" --field password)" = "$SECRET" ] || fail "the recovered vault holds a different password"
+bwz spare files "Smoke Card" --save smoke-scan.bin --out - | cmp - "$WORK/smoke-scan.bin" || fail "the recovered vault holds a different file"
 
 step "export and import"
 bwz spare export --out "$WORK/export.bitwizard"
-bwz spare import "$WORK/export.bitwizard" | grep "1 left out" || fail "an item was imported although the vault has it"
+bwz spare import "$WORK/export.bitwizard" | grep "2 left out" || fail "an item was imported although the vault has it"
 bwz spare rm "Smoke Login" --purge
+bwz spare rm "Smoke Card" --purge
 bwz spare import "$WORK/export.bitwizard"
 [ "$(bwz spare get "Smoke Login" --field password)" = "$SECRET" ] || fail "the imported item holds a different password"
+bwz spare files "Smoke Card" --save smoke-scan.bin --out - | cmp - "$WORK/smoke-scan.bin" || fail "the imported item holds a different file"
 stop_server
 
 step "no plaintext in the servers' files, the backup or the export"
 files=("$WORK/data" "$WORK/recovered" "$WORK/server.log" "$WORK/backup.bitwizard" "$WORK/export.bitwizard")
-grep -a -r -l -e "$SECRET" -e "$generated" -e "smoke-user" -e "Smoke Login" "${files[@]}" \
+grep -a -r -l -e "$SECRET" -e "$generated" -e "smoke-user" -e "Smoke Login" -e "Smoke Card" -e "4111 *1111" -e "smoke-scan" "${files[@]}" \
 	&& fail "plaintext found in the files listed above"
 grep -a -r -l -F -e "$BWZ_PASSWORD" -e "$BWZ_FILE_PASSWORD" "${files[@]}" && fail "a password was found in the files listed above"
 for f in data/bitwizard.db recovered/bitwizard.db; do

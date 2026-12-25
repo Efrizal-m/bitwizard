@@ -6,6 +6,8 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -16,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -161,6 +164,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT "+api.Prefix+"/items/{id}", s.auth(s.handleUpdateItem))
 	mux.HandleFunc("DELETE "+api.Prefix+"/items/{id}", s.auth(s.handleDeleteItem))
 	mux.HandleFunc("POST "+api.Prefix+"/items/{id}/restore", s.auth(s.handleRestoreItem))
+	mux.HandleFunc("PUT "+api.Prefix+"/attachments/{id}", s.auth(s.handlePutAttachment))
+	mux.HandleFunc("GET "+api.Prefix+"/attachments/{id}", s.auth(s.handleGetAttachment))
 	mux.HandleFunc("POST "+api.Prefix+"/account/password", s.auth(s.handleChangePassword))
 	mux.HandleFunc("GET "+api.Prefix+"/two-factor", s.auth(s.handleTwoFactorStatus))
 	mux.HandleFunc("POST "+api.Prefix+"/two-factor", s.auth(s.handleEnableTwoFactor))
@@ -170,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+api.Prefix+"/backup", s.auth(s.handleBackupNow))
 	mux.HandleFunc("PUT "+api.Prefix+"/backup/key", s.auth(s.handleSetBackupKey))
 	mux.HandleFunc("GET "+api.Prefix+"/backup/latest", s.auth(s.handleLatestBackup))
+	mux.HandleFunc("GET "+api.Prefix+"/backup/latest/file", s.auth(s.handleLatestBackup))
 	mux.HandleFunc("POST "+api.Prefix+"/backup/drive", s.auth(s.handleConnectDrive))
 	mux.HandleFunc("POST "+api.Prefix+"/backup/drive/disconnect", s.auth(s.handleDisconnectDrive))
 	mux.HandleFunc("GET "+api.Prefix+"/notify", s.auth(s.handleNotifyStatus))
@@ -186,8 +192,9 @@ func (s *Server) Handler() http.Handler {
 	return s.middleware(mux)
 }
 
-// Maintain runs the periodic housekeeping once: expired sessions, items that have
-// been in the trash for longer than the retention period, and stale throttle state.
+// Maintain runs the periodic housekeeping once: expired sessions, items that have been in
+// the trash for longer than the retention period, attachments that no item came for, and
+// stale throttle state.
 func (s *Server) Maintain(ctx context.Context) {
 	now := s.now()
 	if err := s.st.DeleteExpiredSessions(ctx, now.UnixMilli()); err != nil {
@@ -198,6 +205,9 @@ func (s *Server) Maintain(ctx context.Context) {
 		s.log.Error("maintenance: purge trash", "err", err)
 	} else if n > 0 {
 		s.log.Info("maintenance: purged trashed items", "count", n)
+	}
+	if _, err := s.st.DeleteLooseAttachments(ctx, now.Add(-looseFor).UnixMilli()); err != nil {
+		s.log.Error("maintenance: delete attachments without an item", "err", err)
 	}
 	if err := s.st.PruneAudit(ctx, maxAuditEvents); err != nil {
 		s.log.Error("maintenance: prune audit log", "err", err)
@@ -661,11 +671,11 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request, a auth
 	if !decode(w, r, &req) {
 		return
 	}
-	if !vaultcrypto.ValidID(req.ID) || !validBlob(req.Blob) {
-		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID or ciphertext size")
+	if !validNewItem(req) {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID, attachments or ciphertext size")
 		return
 	}
-	it, err := s.st.CreateItem(r.Context(), a.user.ID, req.ID, req.Blob, s.now().UnixMilli())
+	it, err := s.st.CreateItem(r.Context(), a.user.ID, store.NewItem(req), s.now().UnixMilli())
 	if err != nil {
 		s.itemError(w, r, nil, err)
 		return
@@ -673,10 +683,14 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request, a auth
 	writeJSON(w, http.StatusCreated, toAPIItem(it))
 }
 
+func validNewItem(x api.CreateItemRequest) bool {
+	return vaultcrypto.ValidID(x.ID) && validBlob(x.Blob) && validAttachments(x.Attachments)
+}
+
 // handleCreateItems creates many items at once, as an import does.
 func (s *Server) handleCreateItems(w http.ResponseWriter, r *http.Request, a authed) {
 	var req api.CreateItemsRequest
-	if !decodeBulk(w, r, &req) {
+	if !s.decodeBulk(w, r, &req) {
 		return
 	}
 	if len(req.Items) == 0 || len(req.Items) > api.MaxBatchItems {
@@ -685,11 +699,11 @@ func (s *Server) handleCreateItems(w http.ResponseWriter, r *http.Request, a aut
 	}
 	batch := make([]store.NewItem, len(req.Items))
 	for i, x := range req.Items {
-		if !vaultcrypto.ValidID(x.ID) || !validBlob(x.Blob) {
-			fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID or ciphertext size")
+		if !validNewItem(x) {
+			fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID, attachments or ciphertext size")
 			return
 		}
-		batch[i] = store.NewItem{ID: x.ID, Blob: x.Blob}
+		batch[i] = store.NewItem(x)
 	}
 	made, err := s.st.CreateItems(r.Context(), a.user.ID, batch, s.now().UnixMilli())
 	if err != nil {
@@ -710,11 +724,11 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request, a auth
 	if !decode(w, r, &req) {
 		return
 	}
-	if !validBlob(req.Blob) {
-		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid ciphertext size")
+	if !validBlob(req.Blob) || !validAttachments(req.Attachments) {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid attachments or ciphertext size")
 		return
 	}
-	it, err := s.st.UpdateItem(r.Context(), a.user.ID, r.PathValue("id"), req.Blob, req.BaseRev, s.now().UnixMilli())
+	it, err := s.st.UpdateItem(r.Context(), a.user.ID, r.PathValue("id"), req.Blob, req.Attachments, req.BaseRev, s.now().UnixMilli())
 	if err != nil {
 		s.itemError(w, r, it, err)
 		return
@@ -884,6 +898,8 @@ func (s *Server) itemError(w http.ResponseWriter, r *http.Request, current *stor
 		fail(w, http.StatusConflict, api.CodeExists, "an item with this ID already exists")
 	case errors.Is(err, store.ErrTrashed):
 		fail(w, http.StatusConflict, api.CodeTrashed, "item is in the trash; restore it first")
+	case errors.Is(err, store.ErrNoAttachment):
+		fail(w, http.StatusConflict, api.CodeAttachmentMissing, "an attachment of the item has not arrived, or belongs to another item")
 	case errors.Is(err, store.ErrConflict):
 		e := api.Error{Code: api.CodeConflict, Message: "item was changed elsewhere; sync and try again"}
 		if current != nil {
@@ -943,18 +959,57 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decodeUpTo(w, r, v, api.MaxRequestSize)
 }
 
+// decodeFirst is decodeBulk for a body that goes on with something else after its first
+// line. It returns the rest.
+func (s *Server) decodeFirst(w http.ResponseWriter, r *http.Request, v any) (*bufio.Reader, bool) {
+	s.unhurried(w)
+	body := bufio.NewReader(r.Body)
+	line, err := readLine(body, api.MaxBulkSize)
+	if err != nil {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed or oversized JSON body")
+		return nil, false
+	}
+	return body, decodeJSON(w, bytes.NewReader(line), v)
+}
+
+// readLine reads a line of limited length, or what is left at the end.
+func readLine(r *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if line = append(line, part...); len(line) > limit {
+			return nil, errors.New("the line is too long")
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		return line, err
+	}
+}
+
 // decodeBulk is decode for the few requests that carry a whole vault. They may be larger
 // and take longer to arrive.
-func decodeBulk(w http.ResponseWriter, r *http.Request, v any) bool {
-	rc := http.NewResponseController(w)
-	rc.SetReadDeadline(time.Now().Add(slowRequest))
-	rc.SetWriteDeadline(time.Now().Add(slowRequest))
+func (s *Server) decodeBulk(w http.ResponseWriter, r *http.Request, v any) bool {
+	s.unhurried(w)
 	return decodeUpTo(w, r, v, api.MaxBulkSize)
 }
 
+// unhurried gives a request the time to move a lot of data, or to wait for other services.
+func (s *Server) unhurried(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Now().Add(slowRequest))
+	rc.SetWriteDeadline(time.Now().Add(slowRequest))
+}
+
 func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	dec := json.NewDecoder(r.Body)
+	return decodeJSON(w, http.MaxBytesReader(w, r.Body, limit), v)
+}
+
+func decodeJSON(w http.ResponseWriter, body io.Reader, v any) bool {
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed or oversized JSON body")

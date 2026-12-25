@@ -32,6 +32,11 @@ const (
 	methodDelete = "DELETE"
 )
 
+const (
+	typeJSON   = "application/json"
+	typeBinary = "application/octet-stream"
+)
+
 // serverURL checks the address of a server and tidies it up. Plain http is only accepted
 // for loopback addresses unless allowInsecure is set, because the authentication key and
 // session token would otherwise cross the network in the clear.
@@ -103,9 +108,29 @@ func IsUnreachable(err error) bool {
 
 const (
 	normalLimit = 30 * time.Second
-	// slowLimit is for requests that carry a whole vault or wait for another service.
+	// slowLimit is for requests that carry a whole vault or a file, or wait for another
+	// service, and bulkLimit for those that carry all the files that there are.
 	slowLimit = 6 * time.Minute
+	bulkLimit = 30 * time.Minute
 )
+
+// send is exchange with JSON on the way there and back. Both in and out may be nil.
+func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
+	var contentType string
+	var body [][]byte
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		contentType, body = typeJSON, [][]byte{raw}
+	}
+	answer, err := a.exchange(ctx, limit, method, path, contentType, body...)
+	if err != nil || out == nil {
+		return err
+	}
+	return json.Unmarshal(answer, out)
+}
 
 func (a *API) do(ctx context.Context, method, path string, in, out any) error {
 	return a.send(ctx, normalLimit, method, path, in, out)
@@ -171,13 +196,20 @@ func (a *API) Backup(ctx context.Context) (api.BackupStatus, error) {
 // BackupNow makes the server write a backup and returns how it went.
 func (a *API) BackupNow(ctx context.Context) (api.BackupStatus, error) {
 	var out api.BackupStatus
-	return out, a.doSlow(ctx, methodPost, api.Prefix+"/backup", nil, &out)
+	return out, a.send(ctx, bulkLimit, methodPost, api.Prefix+"/backup", nil, &out)
 }
 
-// LatestBackup fetches the newest backup, still encrypted.
-func (a *API) LatestBackup(ctx context.Context) (api.BackupFile, error) {
-	var out api.BackupFile
-	return out, a.doSlow(ctx, methodGet, api.Prefix+"/backup/latest", nil, &out)
+// LatestBackup fetches the newest backup, still encrypted, and gives the file a name.
+func (a *API) LatestBackup(ctx context.Context) (name string, data []byte, err error) {
+	data, err = a.exchange(ctx, bulkLimit, methodGet, api.Prefix+"/backup/latest/file", "")
+	if err != nil {
+		return "", nil, err
+	}
+	f, err := vaultcrypto.ParseFile(data)
+	if err != nil {
+		return "", nil, &FileError{Code: FileDamaged, Err: err}
+	}
+	return time.UnixMilli(f.CreatedAt).UTC().Format("bitwizard-2006-01-02.bitwizard"), data, nil
 }
 
 // Notify describes the channels that notifications go through.

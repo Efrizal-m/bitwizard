@@ -190,6 +190,8 @@ test('imports from Bitwarden and a browser, without duplicates', async ({ page, 
   await file.setInputFiles(fixture);
   await expect(page.getByRole('alert')).toBeHidden();
   await expect(page.getByRole('heading', { name: '8 item baru dari Bitwarden' })).toBeVisible();
+  await expect(page.getByText('2 login, 1 kartu, 1 identitas dan 4 catatan akan ditambahkan.')).toBeVisible();
+  await expect(page.getByText('3 catatan di antaranya kunci SSH, rekening, atau sejenisnya.')).toBeVisible();
   await expect(page.getByText('Passkey untuk GitHub tetap di tempat lama.')).toBeVisible();
   await expect(page.getByText('Belum ada item.')).toBeAttached(); // nothing is stored before the button is pressed
   await page.getByRole('button', { name: 'Impor 8 item' }).click();

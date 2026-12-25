@@ -27,10 +27,12 @@ type Import struct {
 	Source string `json:"source"`
 	// Items are the ones that will be added.
 	Items []ItemData `json:"-"`
-	// Logins and Notes count them.
-	Logins int `json:"logins"`
-	Notes  int `json:"notes"`
-	// Converted counts the notes among them that were a card, an identity or something
+	// Logins and the others count them.
+	Logins     int `json:"logins"`
+	Notes      int `json:"notes"`
+	Cards      int `json:"cards"`
+	Identities int `json:"identities"`
+	// Converted counts the notes among them that were a key, a bank account or something
 	// else BitWizard has no form for. Their contents became fields.
 	Converted int `json:"converted"`
 	// Duplicates counts the items left out because the same one is in the vault, or
@@ -40,6 +42,13 @@ type Import struct {
 	TooLarge []string `json:"too_large"`
 	// Passkeys names the logins whose passkeys stay behind. BitWizard cannot use them.
 	Passkeys []string `json:"passkeys"`
+	// Files counts the attachments, and FilesBroken those that are damaged and left out.
+	Files       int `json:"files"`
+	FilesBroken int `json:"files_broken"`
+
+	// parts are the encrypted attachments by their ID in the file, and key opens them.
+	parts map[string][]byte
+	key   []byte
 }
 
 const (
@@ -73,9 +82,15 @@ func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
 	// Items in the trash do not count: whoever imports an item again wants it back.
 	existing, _ := v.Entries(false)
 	seen := map[string]bool{}
-	for _, e := range existing {
-		seen[fingerprint(e.ItemData)] = true
+	note := func(d ItemData) {
+		seen[fingerprint(d)] = true
+		d.Attachments = nil // the same without its files, as exports can have it, is nothing new
+		seen[fingerprint(d)] = true
 	}
+	for _, e := range existing {
+		note(e.ItemData)
+	}
+	var space int64
 	items := im.Items
 	im.Items = nil
 	for _, d := range items {
@@ -91,33 +106,76 @@ func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
 			continue
 		case d.Type == TypeNote:
 			im.Notes++
+		case d.Type == TypeCard:
+			im.Cards++
+		case d.Type == TypeIdentity:
+			im.Identities++
 		default:
 			im.Logins++
 		}
-		seen[fp] = true
+		note(d)
+		d.Attachments = im.intact(d.Attachments)
+		im.Files += len(d.Attachments)
+		space += spaceFor(d.Attachments)
 		im.Items = append(im.Items, d)
 	}
+	if im.Files > 0 {
+		used, err := v.spaceUsed()
+		if err != nil {
+			return nil, err
+		}
+		if used+space > api.MaxAttachmentTotal {
+			return nil, fileError(api.CodeAttachmentsFull, "the attachments in this file do not fit into the vault any more")
+		}
+	}
 	return im, nil
+}
+
+// intact returns the attachments that can be read, and counts the others.
+func (im *Import) intact(files []Attachment) []Attachment {
+	var out []Attachment
+	for _, a := range files {
+		content, err := im.open(a)
+		vaultcrypto.Zero(content)
+		if err != nil {
+			im.FilesBroken++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// open decrypts an attachment that is in the file.
+func (im *Import) open(a Attachment) ([]byte, error) {
+	sealed, err := vaultcrypto.DecodePart(im.parts[a.ID])
+	if err != nil {
+		return nil, err
+	}
+	return a.open(im.key, sealed, vaultcrypto.FilePartAAD(a.ID))
 }
 
 // Import encrypts the items and stores them on the server. A batch is stored completely
 // or not at all, and all but huge imports fit into one. It returns how many items were
 // stored. After a failure, sync and read the file again: that leaves out what has arrived,
-// even if the server's answer did not.
-func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
+// even if the server's answer did not. send brings an attachment to the server, like
+// Upload.Send.
+func (v *Vault) Import(ctx context.Context, im *Import, send func(*Upload) error) (int, error) {
 	done := 0
+	var next *api.CreateItemRequest // ready to be sent, perhaps with the batch after this one
 	for done < len(im.Items) {
 		var req api.CreateItemsRequest
 		for size := 0; done+len(req.Items) < len(im.Items) && len(req.Items) < api.MaxBatchItems; {
-			id := vaultcrypto.NewID()
-			blob, err := v.encrypt(id, im.Items[done+len(req.Items)], nil)
-			if err != nil {
-				return done, err
+			if next == nil {
+				var err error
+				if next, err = v.importItem(im, im.Items[done+len(req.Items)], send); err != nil {
+					return done, err
+				}
 			}
-			if size += len(blob); size > maxBatchBytes && len(req.Items) > 0 {
+			if size += len(next.Blob); size > maxBatchBytes && len(req.Items) > 0 {
 				break
 			}
-			req.Items = append(req.Items, api.CreateItemRequest{ID: id, Blob: blob})
+			req.Items, next = append(req.Items, *next), nil
 		}
 		var res api.CreateItemsResponse
 		if err := v.API.doSlow(ctx, methodPost, api.Prefix+"/items/batch", req, &res); err != nil {
@@ -135,16 +193,50 @@ func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
 	return done, nil
 }
 
+// importItem encrypts an item. Its attachments, which get new IDs, are sent right away.
+func (v *Vault) importItem(im *Import, d ItemData, send func(*Upload) error) (*api.CreateItemRequest, error) {
+	files := d.Attachments
+	d.Attachments = nil
+	for _, a := range files {
+		content, err := im.open(a)
+		if err != nil {
+			return nil, err
+		}
+		up, err := v.NewUpload(a.Name, content)
+		vaultcrypto.Zero(content)
+		if err != nil {
+			return nil, err
+		}
+		if err := send(up); err != nil {
+			return nil, err
+		}
+		up.Name, up.AddedAt = freeName(d.Attachments, up.Name), cmp.Or(a.AddedAt, up.AddedAt)
+		d.Attachments = append(d.Attachments, up.Attachment)
+	}
+	id := vaultcrypto.NewID()
+	blob, err := v.encrypt(id, d, nil)
+	return &api.CreateItemRequest{ID: id, Blob: blob, Attachments: attachmentIDs(d.Attachments)}, err
+}
+
 // fingerprint identifies an item by what it says. Tags and the favourite mark are left
 // out, because people change those after an import, and so is what the item used to say.
+// Its files count by name and size.
 func fingerprint(d ItemData) string {
 	d.V, d.Tags, d.Favorite, d.History = 0, nil, false, nil
+	files := d.Attachments
+	d.Attachments = nil
+	for _, a := range files {
+		d.Attachments = append(d.Attachments, Attachment{Name: a.Name, Size: a.Size})
+	}
 	doc, _ := json.Marshal(d)
 	return string(doc)
 }
 
 // tidy brings an item into the shape that the item form produces.
 func tidy(d *ItemData) {
+	if details, err := cleanDetails(d.Type, d.Details); err == nil {
+		d.Details = details
+	}
 	d.Name = strings.TrimSpace(d.Name)
 	if d.Name == "" {
 		d.Name = nameFor(*d)
@@ -177,10 +269,7 @@ func nameFor(d ItemData) string {
 			return host
 		}
 	}
-	if d.Username != "" {
-		return d.Username
-	}
-	return unnamed
+	return cmp.Or(d.Hint(), unnamed)
 }
 
 func hostOf(uri string) string {
@@ -201,6 +290,8 @@ func parseImport(data []byte, password string) (*Import, error) {
 		return parseExport(f, password)
 	case !errors.Is(err, vaultcrypto.ErrNotSealedFile):
 		return nil, &FileError{Code: FileDamaged, Err: err}
+	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
+		return nil, fileError(FileZip, "this is a zip file; unpack it, and import the .json file that is in it")
 	case !utf8.Valid(data):
 		return nil, fileError(FileUnknown, "this is not a text file")
 	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
@@ -231,7 +322,11 @@ func parseExport(f *vaultcrypto.SealedFile, password string) (*Import, error) {
 	if password == "" {
 		return nil, fileError(FileNeedsPassword, "this export is encrypted; give the password it was made with")
 	}
-	doc, err := f.Open([]byte(password))
+	key, err := f.DeriveKey([]byte(password))
+	if err != nil {
+		return nil, &FileError{Code: FileDamaged, Err: err}
+	}
+	doc, err := f.OpenWithKey(key)
 	if errors.Is(err, vaultcrypto.ErrDecrypt) {
 		return nil, ErrWrongPassword
 	}
@@ -245,9 +340,15 @@ func parseExport(f *vaultcrypto.SealedFile, password string) (*Import, error) {
 	if in.Version != exportVersion {
 		return nil, fileError(FileDamaged, "the export has version %d, and this program reads version %d", in.Version, exportVersion)
 	}
-	im := &Import{Source: SourceBitwizard}
+	im := &Import{Source: SourceBitwizard, key: key, parts: map[string][]byte{}}
+	parts := f.Parts
 	for _, x := range in.Items {
 		im.Items = append(im.Items, x.ItemData)
+		for _, a := range x.Attachments {
+			if len(parts) > 0 {
+				im.parts[a.ID], parts = parts[0], parts[1:]
+			}
+		}
 	}
 	return im, nil
 }
@@ -270,6 +371,8 @@ type bitwardenItem struct {
 	Fields        []bitwardenField `json:"fields,omitempty"`
 	Login         *bitwardenLogin  `json:"login,omitempty"`
 	SecureNote    *bitwardenNote   `json:"secureNote,omitempty"`
+	Card          json.RawMessage  `json:"card,omitempty"`
+	Identity      json.RawMessage  `json:"identity,omitempty"`
 	CreationDate  string           `json:"creationDate,omitempty"`
 	RevisionDate  string           `json:"revisionDate,omitempty"`
 	ArchivedDate  string           `json:"archivedDate,omitempty"`
@@ -310,8 +413,10 @@ type bitwardenOldPassword struct {
 
 // Bitwarden's item and field types.
 const (
-	bitwardenLoginType = 1
-	bitwardenNoteType  = 2
+	bitwardenLoginType    = 1
+	bitwardenNoteType     = 2
+	bitwardenCardType     = 3
+	bitwardenIdentityType = 4
 
 	bitwardenText   = 0
 	bitwardenHidden = 1
@@ -321,8 +426,6 @@ const (
 // Kinds of items without a form in BitWizard: where their contents are, and how they are
 // tagged after an import.
 var bitwardenKinds = map[int]struct{ key, tag string }{
-	3: {"card", "kartu"},
-	4: {"identity", "identitas"},
 	5: {"sshKey", "kunci-ssh"},
 	6: {"bankAccount", "rekening"},
 	7: {"driversLicense", "sim"},
@@ -384,6 +487,14 @@ func parseBitwarden(data []byte) (*Import, error) {
 			}
 		case bitwardenNoteType:
 			d.Type = TypeNote
+		case bitwardenCardType, bitwardenIdentityType:
+			read, raw := readCard, x.Card
+			if x.Type == bitwardenIdentityType {
+				read, raw = readIdentity, x.Identity
+			}
+			if err := read(raw, &d); err != nil {
+				return nil, &FileError{Code: FileDamaged, Err: fmt.Errorf("item %d: %w", i+1, err)}
+			}
 		default:
 			d.Type = TypeNote
 			tag, fields, err := convertKind(x.Type, raw)
@@ -406,6 +517,7 @@ func parseBitwarden(data []byte) (*Import, error) {
 			d.History = append(d.History, OldPassword{Password: old.Password, ReplacedAt: parseTime(old.LastUsedDate)})
 		}
 		slices.SortStableFunc(d.History, func(a, b OldPassword) int { return cmp.Compare(b.ReplacedAt, a.ReplacedAt) })
+		adoptFields(&d)
 		im.Items = append(im.Items, d)
 	}
 	return im, nil
@@ -450,35 +562,127 @@ func convertKind(kind int, item json.RawMessage) (tag string, fields []Field, er
 
 // flatten lists the values in a JSON object as fields, in the order of the file.
 func flatten(raw json.RawMessage) ([]Field, error) {
+	var out []Field
+	err := eachValue(raw, func(key, text string) { out = append(out, spareField(key, text)) })
+	return out, err
+}
+
+// eachValue goes through the values in a JSON object that are not empty, in the order of
+// the file.
+func eachValue(raw json.RawMessage, each func(key, text string)) error {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
+		return nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, errors.New("its contents are not an object")
+		return errors.New("its contents are not an object")
 	}
-	var out []Field
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var value any
 		if err := dec.Decode(&value); err != nil {
-			return nil, err
+			return err
 		}
 		text, isText := value.(string)
 		if !isText && value != nil {
 			encoded, _ := json.Marshal(value)
 			text = string(encoded)
 		}
-		if strings.TrimSpace(text) == "" {
+		if strings.TrimSpace(text) != "" {
+			each(key.(string), text)
+		}
+	}
+	return nil
+}
+
+// spareField is a custom field for something that BitWizard has no place for.
+func spareField(key, text string) Field {
+	name, hidden := describeKey(key)
+	return Field{Name: name, Value: text, Hidden: hidden}
+}
+
+// readCard makes an item a card with the contents of one from Bitwarden.
+func readCard(raw json.RawMessage, d *ItemData) error {
+	d.Type, d.Details = TypeCard, map[string]string{}
+	known := map[string]string{"cardholderName": partHolder, "number": partNumber, "code": partCode}
+	other := map[string]string{} // what has to be looked at first
+	err := eachValue(raw, func(key, text string) {
+		switch key {
+		case "brand", "expMonth", "expYear":
+			other[key] = text
+		default:
+			if part := known[key]; part != "" {
+				d.Details[part] = text
+			} else {
+				d.Fields = append(d.Fields, spareField(key, text))
+			}
+		}
+	})
+	if when, ok := parseExpiry(other["expMonth"] + "/" + other["expYear"]); ok {
+		d.Details[partExpires] = when
+		delete(other, "expMonth")
+		delete(other, "expYear")
+	}
+	if clean, _ := cleanDetails(d.Type, d.Details); other["brand"] == CardBrand(clean[partNumber]) {
+		delete(other, "brand") // the number says the same
+	}
+	for _, key := range []string{"brand", "expMonth", "expYear"} {
+		if other[key] != "" {
+			d.Fields = append(d.Fields, spareField(key, other[key]))
+		}
+	}
+	return err
+}
+
+// readIdentity makes an item an identity with the contents of one from Bitwarden.
+func readIdentity(raw json.RawMessage, d *ItemData) error {
+	d.Type, d.Details = TypeIdentity, map[string]string{}
+	known := map[string]string{"ssn": partID, "phone": partPhone, "email": partEmail, "passportNumber": partPassport, "licenseNumber": partLicense}
+	split := map[string]string{
+		"firstName": "", "middleName": "", "lastName": "",
+		"address1": "", "address2": "", "address3": "", "city": "", "state": "", "postalCode": "", "country": "",
+	}
+	err := eachValue(raw, func(key, text string) {
+		if _, ok := split[key]; ok {
+			split[key] = text
+		} else if part := known[key]; part != "" {
+			d.Details[part] = text
+		} else {
+			d.Fields = append(d.Fields, spareField(key, text))
+		}
+	})
+	d.Details[partFullName] = split["firstName"] + " " + split["middleName"] + " " + split["lastName"]
+	d.Details[partAddress] = joinLines(split["address1"], split["address2"], split["address3"], split["city"],
+		split["state"]+" "+split["postalCode"], split["country"])
+	return err
+}
+
+// Bitwarden has no place for these parts, so they become custom fields there, under the
+// names that they have in the web vault. Coming back, they return to where they were.
+var bitwardenLacks = []struct {
+	itemType, key, name string
+	hidden              bool
+}{
+	{TypeCard, partPIN, "PIN", true},
+	{TypeIdentity, partBirth, "Tanggal lahir", false},
+	{TypeIdentity, partTaxID, "NPWP", true},
+}
+
+// adoptFields turns custom fields that are named like a part into that part.
+func adoptFields(d *ItemData) {
+	for _, l := range bitwardenLacks {
+		i := slices.IndexFunc(d.Fields, func(f Field) bool { return strings.EqualFold(strings.TrimSpace(f.Name), l.name) })
+		if l.itemType != d.Type || i < 0 {
 			continue
 		}
-		name, hidden := describeKey(key.(string))
-		out = append(out, Field{Name: name, Value: text, Hidden: hidden})
+		if clean, err := cleanDetails(d.Type, map[string]string{l.key: d.Fields[i].Value}); err == nil && clean != nil {
+			d.Details[l.key] = clean[l.key]
+			d.Fields = slices.Delete(d.Fields, i, i+1)
+		}
 	}
-	return out, nil
 }
 
 // The contents of Bitwarden's kinds of items, in the language of the web vault. An

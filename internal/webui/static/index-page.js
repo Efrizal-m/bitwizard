@@ -1,5 +1,6 @@
 // The left page: search, filters, the ruled list, and the index tabs on its edge.
-import { h, formatDay, formatTime } from './dom.js';
+import { h, formatDay, formatSize, formatTime } from './dom.js';
+import { kinds } from './kinds.js';
 
 const collator = new Intl.Collator('id', { sensitivity: 'base', numeric: true });
 
@@ -58,9 +59,10 @@ export function createIndex(app) {
     return app.items.filter((item) => {
       if ((filter === 'trash') !== Boolean(item.deleted_at)) return false;
       if (filter === 'favorite' && !item.favorite) return false;
-      if (filter === 'note' && item.type !== 'note') return false;
+      if (filter === 'files' && !item.files) return false;
+      if (filter.startsWith('type:') && item.type !== filter.slice(5)) return false;
       if (filter.startsWith('tag:') && !(item.tags ?? []).includes(filter.slice(4))) return false;
-      return !query || [item.name, item.username, ...(item.uris ?? []), ...(item.tags ?? [])]
+      return !query || [item.name, item.detail, ...(item.uris ?? []), ...(item.tags ?? [])]
         .some((text) => text.toLowerCase().includes(query));
     }).map((item) => ({ item, letter: letterOf(item.name) }))
       .sort((a, b) => (a.letter < b.letter ? -1 : a.letter > b.letter ? 1 : collator.compare(a.item.name, b.item.name)));
@@ -69,7 +71,9 @@ export function createIndex(app) {
   function renderFilters() {
     const live = app.items.filter((item) => !item.deleted_at);
     const tags = [...new Set(live.flatMap((item) => item.tags ?? []))].sort(collator.compare);
-    const options = [['all', 'Semua'], ['favorite', 'Favorit'], ['note', 'Catatan'], ['trash', 'Sampah'],
+    const some = (type, label) => (live.some((item) => item.type === type) ? [[`type:${type}`, label]] : []);
+    const options = [['all', 'Semua'], ['favorite', 'Favorit'], ['type:note', 'Catatan'], ...some('card', 'Kartu'), ...some('identity', 'Identitas'),
+      ...(live.some((item) => item.files) ? [['files', 'Lampiran']] : []), ['trash', 'Sampah'],
       ...tags.map((tag) => [`tag:${tag}`, `#${tag}`])];
     if (!options.some(([value]) => value === filter)) filter = 'all';
     filters.replaceChildren(...options.map(([value, label]) => h('button', {
@@ -90,15 +94,16 @@ export function createIndex(app) {
   }
 
   function row({ item, letter }, i) {
-    const detail = item.type === 'note' ? 'Catatan aman' : item.username || hostOf(item.uris?.[0] ?? '') || 'Tanpa username';
+    const detail = (filter === 'files' && `${item.files} file, ${formatSize(item.files_size)}`)
+      || item.detail || (item.type === 'login' ? hostOf(item.uris?.[0] ?? '') || 'Tanpa username' : kinds[item.type].label);
     return h('li', {},
       h('span', { class: 'letter', 'aria-hidden': 'true' }, i === 0 || rows[i - 1].letter !== letter ? letter : ''),
       h('a', { href: `#/item/${item.id}`, 'data-id': item.id },
         h('span', { class: item.favorite ? 'name marked' : 'name' }, item.name),
         h('span', { class: 'detail' }, detail)),
       item.has_secret && !item.deleted_at && h('button', {
-        type: 'button', class: 'quiet', 'aria-label': `Salin password ${item.name}`,
-        onclick: () => app.copyPassword(item.id),
+        type: 'button', class: 'quiet', 'aria-label': `Salin ${item.type === 'card' ? 'nomor kartu' : 'password'} ${item.name}`,
+        onclick: () => app.copyQuick(item),
       }, 'Salin'));
   }
 
@@ -109,6 +114,7 @@ export function createIndex(app) {
     list.replaceChildren(...rows.map(row));
     message.replaceChildren(...(rows.length ? [] : emptyMessage()));
     foot.replaceChildren(
+      filter === 'files' ? `Lampiran di seluruh vault, juga yang di sampah: ${formatSize(app.items.reduce((sum, item) => sum + item.files_size, 0))} dari 50 MB. ` : '',
       app.broken ? h('strong', {}, `${app.broken} item tidak bisa dibuka karena datanya rusak atau diubah. `) : '',
       ...(app.detached ? [`Salinan dari ${formatTime(app.syncedAt)}.`] : [`Tersinkron ${formatTime(app.syncedAt)}. `,
         h('button', { type: 'button', class: 'quiet', onclick: () => app.refresh(true) }, 'Sinkronkan')]));

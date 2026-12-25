@@ -58,7 +58,7 @@ export async function healthPage(app) {
   const row = (id, state) => {
     const item = app.items.find((other) => other.id === id);
     return item && h('li', {}, h('a', { href: `#/item/${id}` },
-      h('span', { class: 'who' }, h('span', { class: 'name' }, item.name), item.username && h('span', { class: 'detail' }, item.username)),
+      h('span', { class: 'who' }, h('span', { class: 'name' }, item.name), item.detail && h('span', { class: 'detail' }, item.detail)),
       state && h('span', { class: 'state' }, state)));
   };
 

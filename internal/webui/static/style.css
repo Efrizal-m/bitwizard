@@ -284,6 +284,10 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 .past .mask { position: relative; width: max-content; }
 .past .mask::after { content: ""; position: absolute; left: -0.25em; right: 0; top: 54%; height: 2px; border-radius: 1px; background: currentcolor; transform: rotate(-1.5deg); }
 
+.attached { flex: 1; min-width: 0; }
+.attached li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; }
+.attached li + li { border-top: 1px solid var(--rule); }
+
 /* A two-factor code stands on a line that runs out together with the code. */
 .live { display: inline-grid; gap: 0.125rem; min-height: 1.75rem; }
 .live .code { font-size: 1.25rem; font-weight: 600; }
@@ -309,7 +313,7 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
 /* ---- squared paper for secrets ---- */
 
 .squares { counter-reset: position; display: flex; flex-wrap: wrap; padding: 1px 0 0 1px; }
-.squares span {
+.squares span:not(.group) {
   counter-increment: position;
   position: relative;
   display: grid;
@@ -320,7 +324,8 @@ pre { margin: 0; font: 400 0.875rem/1.5 "Atkinson Mono", ui-monospace, monospace
   border: 1px solid var(--rule);
   font: 600 1.375rem/1 "Atkinson Mono", ui-monospace, monospace;
 }
-.squares span::after { content: counter(position); position: absolute; top: calc(100% + 2px); font: 400 0.6875rem/1 "Atkinson Next", sans-serif; color: var(--ink-soft); }
+.squares .group { display: flex; margin-right: 0.5rem; }
+.squares span:not(.group)::after { content: counter(position); position: absolute; top: calc(100% + 2px); font: 400 0.6875rem/1 "Atkinson Next", sans-serif; color: var(--ink-soft); }
 .squares .digit { color: var(--pen); }
 .squares .symbol { color: var(--danger); }
 .phrase { font: 600 1.5rem/1.4 "Atkinson Next", sans-serif; overflow-wrap: anywhere; }
@@ -398,6 +403,15 @@ dialog { width: min(26rem, calc(100vw - 2rem)); padding: 1.5rem; border: 0; bord
 dialog::backdrop { background: rgb(20 17 42 / 0.7); }
 dialog form { display: grid; gap: 1rem; }
 
+/* What is in a file gets as much of the screen as there is. */
+.viewer { width: fit-content; min-width: min(26rem, calc(100vw - 1rem)); max-width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 1rem; }
+.viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 1rem; }
+.viewer h2 { overflow-wrap: anywhere; }
+.sight { overflow: auto; }
+.sight canvas { display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 10.5rem); }
+.sight.full canvas { max-width: none; max-height: none; }
+[aria-pressed="true"].plain { background: var(--ink); color: var(--page); }
+
 /* ---- wide screens: an open spread, index on the left page, item on the right ---- */
 
 @media (min-width: 56rem) {
@@ -440,6 +454,7 @@ dialog form { display: grid; gap: 1rem; }
   .index { border-radius: 6px 0 0 0; }
   .filters { overflow-x: auto; scrollbar-width: none; }
   .value { flex-basis: 8rem; }
+  .squares.card span:not(.group) { width: 1.5rem; height: 1.875rem; font-size: 1.0625rem; } /* two groups side by side */
   .leaf { border-radius: 6px 6px 0 0; display: none; }
   .tabs button { border-radius: 0 5px 5px 0; }
   .nav { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; height: var(--nav-height); padding-bottom: env(safe-area-inset-bottom); display: grid; grid-template-columns: repeat(4, 1fr); background: var(--cover); }

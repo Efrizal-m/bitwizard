@@ -5,7 +5,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -32,23 +31,30 @@ func NewAPI(rawURL string, allowInsecure bool) (*API, error) {
 // cookieSession is about browsers; here the session token is always in Token.
 func (a *API) cookieSession() bool { return false }
 
-func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
+// exchange sends a request with these parts as its body, one after another, and returns the
+// body of the answer.
+func (a *API) exchange(ctx context.Context, limit time.Duration, method, path, contentType string, body ...[]byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.BaseURL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, a.BaseURL+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if len(body) > 0 {
+		req.GetBody = func() (io.ReadCloser, error) { // more than once if a connection turns out to be stale
+			parts := make([]io.Reader, len(body))
+			for i, part := range body {
+				parts[i] = bytes.NewReader(part)
+			}
+			return io.NopCloser(io.MultiReader(parts...)), nil
+		}
+		req.Body, _ = req.GetBody()
+		for _, part := range body {
+			req.ContentLength += int64(len(part))
+		}
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("User-Agent", a.UserAgent)
 	if a.Token != "" {
@@ -56,17 +62,17 @@ func (a *API) send(ctx context.Context, limit time.Duration, method, path string
 	}
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
-		return &UnreachableError{Err: err}
+		return nil, &UnreachableError{Err: err}
 	}
 	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<30))
 	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return decodeError(resp.StatusCode, raw)
+		return nil, decodeError(resp.StatusCode, answer)
 	}
-	if out == nil {
-		return nil
+	if err != nil {
+		return nil, &UnreachableError{Err: err}
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<30)).Decode(out)
+	return answer, nil
 }
 
 // getText fetches a text from another server.

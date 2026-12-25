@@ -3,7 +3,6 @@ package backup
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,7 +60,7 @@ type drive struct {
 }
 
 func newDrive(baseURL string) *drive {
-	d := &drive{authURL: googleAuthURL, apiURL: googleAPIURL, http: &http.Client{Timeout: 90 * time.Second}, sleep: sleep}
+	d := &drive{authURL: googleAuthURL, apiURL: googleAPIURL, http: &http.Client{}, sleep: sleep}
 	if baseURL != "" {
 		d.authURL, d.apiURL = baseURL, baseURL
 	}
@@ -269,8 +270,16 @@ func (e *apiError) code() string {
 type request struct {
 	method, url, token string
 	header             map[string]string
-	body               []byte
+	body               content
 }
+
+// content is the body of a request. It can be read more than once, for another attempt.
+type content struct {
+	io.ReaderAt
+	size int64
+}
+
+func text(raw []byte) content { return content{bytes.NewReader(raw), int64(len(raw))} }
 
 // call sends a request, a few times if Google asks for patience, and decodes the answer.
 func (d *drive) call(ctx context.Context, r request, out any) (http.Header, error) {
@@ -281,10 +290,15 @@ func (d *drive) call(ctx context.Context, r request, out any) (http.Header, erro
 				return nil, err
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, r.method, r.url, bytes.NewReader(r.body))
+		var in io.Reader
+		if r.body.size > 0 {
+			in = io.NewSectionReader(r.body, 0, r.body.size)
+		}
+		req, err := http.NewRequestWithContext(ctx, r.method, r.url, in)
 		if err != nil {
 			return nil, err
 		}
+		req.ContentLength = r.body.size
 		req.Header.Set("Authorization", "Bearer "+r.token)
 		for k, v := range r.header {
 			req.Header.Set(k, v)
@@ -316,7 +330,10 @@ func (d *drive) call(ctx context.Context, r request, out any) (http.Header, erro
 // send performs a request and reads the answer.
 func (d *drive) send(req *http.Request) (int, http.Header, []byte, error) {
 	req.Header.Set("User-Agent", "bitwizardd")
-	resp, err := d.http.Do(req)
+	// A backup with many attachments gets the time that it needs even over a slow line.
+	ctx, cancel := context.WithTimeout(req.Context(), 90*time.Second+time.Duration(req.ContentLength/250_000)*time.Second)
+	defer cancel()
+	resp, err := d.http.Do(req.WithContext(ctx))
 	if err != nil {
 		// Leave the address out: that of an upload session is as good as a password.
 		var ue *url.Error
@@ -377,14 +394,14 @@ func (d *drive) folder(ctx context.Context, token, known string) (string, error)
 	}
 	meta, _ := json.Marshal(map[string]string{"name": driveFolder, "mimeType": driveFolderType})
 	var made driveFile
-	_, err = d.call(ctx, request{method: http.MethodPost, url: d.filesURL("", url.Values{"fields": {"id"}}), token: token, header: jsonBody, body: meta}, &made)
+	_, err = d.call(ctx, request{method: http.MethodPost, url: d.filesURL("", url.Values{"fields": {"id"}}), token: token, header: jsonBody, body: text(meta)}, &made)
 	return made.ID, err
 }
 
 // list returns the files that match a query and are not in Google Drive's trash.
 func (d *drive) list(ctx context.Context, token, query string) ([]driveFile, error) {
 	var out []driveFile
-	q := url.Values{"q": {query + " and trashed = false"}, "fields": {"nextPageToken,files(id,name)"}, "pageSize": {"1000"}, "spaces": {"drive"}}
+	q := url.Values{"q": {query + " and trashed = false"}, "fields": {"nextPageToken,files(id,name,size)"}, "pageSize": {"1000"}, "spaces": {"drive"}}
 	for {
 		var page struct {
 			Next  string      `json:"nextPageToken"`
@@ -407,7 +424,13 @@ func (d *drive) listFolder(ctx context.Context, token, folder string) ([]driveFi
 
 // upload stores a file in the folder, replacing the one of the same name if it is among
 // existing, and checks that Google received exactly what was sent.
-func (d *drive) upload(ctx context.Context, token, folder string, existing []driveFile, name string, data []byte) error {
+func (d *drive) upload(ctx context.Context, token, folder string, existing []driveFile, file *localFile) error {
+	name, size := filepath.Base(file.path), strconv.FormatInt(file.size, 10)
+	data, err := os.Open(file.path)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
 	meta := map[string]any{"name": name}
 	method, target := http.MethodPost, d.apiURL+"/upload/drive/v3/files"
 	if i := slices.IndexFunc(existing, func(f driveFile) bool { return f.Name == name }); i >= 0 {
@@ -417,11 +440,11 @@ func (d *drive) upload(ctx context.Context, token, folder string, existing []dri
 	}
 	body, _ := json.Marshal(meta)
 	header, err := d.call(ctx, request{
-		method: method, url: target + "?uploadType=resumable&fields=id,size,sha256Checksum", token: token, body: body,
+		method: method, url: target + "?uploadType=resumable&fields=id,size,sha256Checksum", token: token, body: text(body),
 		header: map[string]string{
 			"Content-Type":            jsonBody["Content-Type"],
 			"X-Upload-Content-Type":   "application/octet-stream",
-			"X-Upload-Content-Length": strconv.Itoa(len(data)),
+			"X-Upload-Content-Length": size,
 		},
 	}, nil)
 	if err != nil {
@@ -432,12 +455,11 @@ func (d *drive) upload(ctx context.Context, token, folder string, existing []dri
 		return problem(api.CodeDriveFailed, "Google Drive named an unexpected upload address")
 	}
 	var got driveFile
-	if _, err := d.call(ctx, request{method: http.MethodPut, url: session.String(), token: token, body: data}, &got); err != nil {
+	if _, err := d.call(ctx, request{method: http.MethodPut, url: session.String(), token: token, body: content{data, file.size}}, &got); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(data)
-	if got.Size != strconv.Itoa(len(data)) || (got.SHA256 != "" && got.SHA256 != hex.EncodeToString(sum[:])) {
-		return problem(api.CodeDriveFailed, "Google Drive stored something else than was sent (%s bytes, expected %d)", got.Size, len(data))
+	if got.Size != size || (got.SHA256 != "" && got.SHA256 != hex.EncodeToString(file.hash)) {
+		return problem(api.CodeDriveFailed, "Google Drive stored something else than was sent (%s bytes, expected %s)", got.Size, size)
 	}
 	return nil
 }
@@ -445,7 +467,7 @@ func (d *drive) upload(ctx context.Context, token, folder string, existing []dri
 // trash moves a file to Google Drive's trash, where it can be restored for 30 days.
 func (d *drive) trash(ctx context.Context, token, id string) error {
 	_, err := d.call(ctx, request{
-		method: http.MethodPatch, url: d.filesURL(id, url.Values{"fields": {"id"}}), token: token, header: jsonBody, body: []byte(`{"trashed":true}`),
+		method: http.MethodPatch, url: d.filesURL(id, url.Values{"fields": {"id"}}), token: token, header: jsonBody, body: text([]byte(`{"trashed":true}`)),
 	}, nil)
 	return err
 }

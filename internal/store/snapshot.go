@@ -23,6 +23,8 @@ type Snapshot struct {
 	Items         []Item
 	RecoveryCodes []RecoveryCode
 	Audit         []AuditEvent // oldest first
+	// Attachments are those that an item has. AttachmentBlob has their contents.
+	Attachments []Attachment
 }
 
 // Snapshot reads one consistent state of the account. It returns ErrNotFound while there
@@ -85,12 +87,30 @@ func (s *Store) Snapshot(ctx context.Context) (*Snapshot, error) {
 		}
 		out.Audit = append(out.Audit, e)
 	}
-	return out, events.Err()
+	if err := events.Err(); err != nil {
+		return nil, err
+	}
+
+	files, err := tx.QueryContext(ctx, `SELECT id, item_id, length(blob), created_at FROM attachments
+		WHERE user_id = ? AND item_id IS NOT NULL ORDER BY created_at, id`, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer files.Close()
+	for files.Next() {
+		var a Attachment
+		if err := files.Scan(&a.ID, &a.ItemID, &a.Size, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out.Attachments = append(out.Attachments, a)
+	}
+	return out, files.Err()
 }
 
-// Restore fills an empty database from a snapshot, completely or not at all. It returns
-// ErrInitialized if there is an account already.
-func (s *Store) Restore(ctx context.Context, snap *Snapshot) error {
+// Restore fills an empty database from a snapshot, completely or not at all. It calls blob
+// for the content of each attachment, one after another. It returns ErrInitialized if there
+// is an account already.
+func (s *Store) Restore(ctx context.Context, snap *Snapshot, blob func(Attachment) ([]byte, error)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -113,6 +133,16 @@ func (s *Store) Restore(ctx context.Context, snap *Snapshot) error {
 	for _, e := range snap.Audit {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_events (user_id, type, at, ip, user_agent, detail) VALUES (?, ?, ?, ?, ?, ?)`,
 			snap.User.ID, e.Type, e.At, e.IP, e.UserAgent, e.Detail); err != nil {
+			return err
+		}
+	}
+	for _, a := range snap.Attachments {
+		content, err := blob(a)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO attachments (user_id, id, item_id, created_at, blob) VALUES (?, ?, ?, ?, ?)`,
+			snap.User.ID, a.ID, a.ItemID, a.CreatedAt, content); err != nil {
 			return err
 		}
 	}
