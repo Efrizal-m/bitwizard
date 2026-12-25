@@ -42,6 +42,11 @@ jobs:
       - name: Smoke test of the built binaries
         run: bash deploy/smoke.sh dist/linux-amd64
 
+      - name: Scripts that run as root on the server
+        run: |
+          shellcheck deploy/*.sh
+          bash deploy/tailscale_test.sh
+
       - name: Known vulnerabilities in dependencies
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
