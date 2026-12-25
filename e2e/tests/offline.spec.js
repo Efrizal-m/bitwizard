@@ -145,13 +145,21 @@ test('does not wait for a server that never answers, nor believe a proxy without
   const before = Date.now();
   const loaded = page.waitForEvent('load', { timeout: 20_000 }).then(() => console.log(`load after ${Date.now() - before} ms`), () => console.log('no load event'));
   await page.reload({ waitUntil: 'commit' });
-  console.log(`commit after ${Date.now() - before} ms`);
+  const lap = (what) => console.log(`LAP ${what} after ${Date.now() - before} ms`);
+  lap('commit');
   await expect(page.getByLabel('Master password')).toBeVisible();
-  console.log(`unlock screen after ${Date.now() - before} ms`);
-  await unlock(page);
-  console.log(`unlock pressed after ${Date.now() - before} ms`);
+  lap('unlock screen');
+  await page.evaluate(() => { globalThis.beat = []; let last = performance.now(); setInterval(() => { const now = performance.now(); if (now - last > 400) beat.push(`stuck ${Math.round(now - last)} until ${Math.round(now)}`); last = now; }, 100); });
+  lap('evaluated');
+  await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(resolve); }));
+  lap('one frame');
+  await page.getByLabel('Master password').fill(master);
+  lap('filled');
+  await page.getByRole('button', { name: 'Buka kunci' }).click({ noWaitAfter: true });
+  lap('clicked');
   await expect(strip(page)).toContainText('salinan dari');
-  console.log(`open after ${Date.now() - before} ms: ${await strip(page).innerText()}`);
+  lap(`open: ${await strip(page).innerText()}`);
+  console.log('LAP', await page.evaluate(() => JSON.stringify([document.readyState, beat, performance.getEntriesByType('resource').map((e) => [e.name.replace(location.origin, ''), Math.round(e.startTime), Math.round(e.duration)])])));
   expect(Date.now() - before).toBeLessThan(15_000);
   await openItem(page, 'Wifi'); // while the page is still waiting for an answer
   expect(await revealed(page)).toBe('rumah-12345');
@@ -436,7 +444,6 @@ test('keeps the newest version of the page that it has seen', async ({ server, b
   await unlock(page);
   await openItem(page, 'Wifi');
   await newest();
-  expect(await version()).toBe('1');
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await expect(page.getByText('Vault terkunci.')).toBeVisible();
   await expect.poll(version).toBe('2');

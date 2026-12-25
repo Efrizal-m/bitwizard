@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -109,27 +110,30 @@ func TestServiceWorkerKeepsWhatThePageNeeds(t *testing.T) {
 		t.Fatalf("the names are not filled in:\n%s", script)
 	}
 	kept := map[string]bool{}
-	for _, name := range strings.Fields(files[1]) {
-		rec := get(h, dir[1]+"/"+name)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
-			t.Errorf("%s: status %d, headers %v", name, rec.Code, rec.Header())
+	for _, path := range strings.Fields(files[1]) {
+		if rec := get(h, path); rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", path, rec.Code)
 		}
-		kept[name] = true
+		kept[path] = true
 	}
 	// The page that opens without a server is the same as the one from the server.
 	if page := get(h, dir[1]+"/index.html"); page.Body.String() != index.Body.String() || page.Header().Get("Content-Security-Policy") != index.Header().Get("Content-Security-Policy") {
 		t.Error("the page that is kept is not the page")
 	}
 	// Everything that one kept file asks for has to be there too.
-	reference := regexp.MustCompile(`(?:from|import) '\./([^']+)'|new URL\('\./([^']+)', import\.meta\.url\)|url\(([\w./-]+)\)|` + regexp.QuoteMeta(dir[1]) + `/([\w./-]+)`)
+	reference := regexp.MustCompile(`(?:from|import) '\./([^']+)'|new URL\('\./([^']+)', import\.meta\.url\)|url\(([\w./-]+)\)|(?:href|src)="(/[\w./-]+)"|"src": "([^"]+)"`)
 	count := 0
 	for name := range kept {
-		if strings.HasSuffix(name, ".woff2") || strings.HasSuffix(name, ".wasm") {
+		if strings.HasSuffix(name, ".woff2") || strings.HasSuffix(name, ".wasm") || strings.HasSuffix(name, ".png") {
 			continue
 		}
-		for _, m := range reference.FindAllStringSubmatch(get(h, dir[1]+"/"+name).Body.String(), -1) {
+		for _, m := range reference.FindAllStringSubmatch(get(h, name).Body.String(), -1) {
 			count++
-			if target := m[1] + m[2] + m[3] + m[4]; !kept[target] {
+			target := m[4]
+			if target == "" {
+				target = path.Dir(name) + "/" + m[1] + m[2] + m[3] + m[5]
+			}
+			if !kept[target] {
 				t.Errorf("%s asks for %s, which is not kept", name, target)
 			}
 		}

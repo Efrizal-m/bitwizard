@@ -42,8 +42,8 @@ var workerPolicy = strings.Replace(policy, "connect-src 'self'", "connect-src 's
 
 const permissions = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=(self)"
 
-// Placeholders in index.html and sw.js: the versioned asset directory, and the files in it
-// that the page needs to run.
+// Placeholders in index.html and sw.js: the versioned asset directory, and the files that
+// the page needs to run.
 const (
 	assetsPlaceholder = "%ASSETS%"
 	filesPlaceholder  = "%FILES%"
@@ -136,15 +136,16 @@ func load(files fs.FS) (*Handler, error) {
 	}
 	var needed []string
 	for name, a := range raw {
-		switch {
-		case name == "sw.js":
-		case strings.HasPrefix(name, "app/"):
-			add("/"+name, cacheForADay, a)
-		default:
-			add(dir+"/"+name, cacheForGood, a)
-			if path.Ext(name) != ".txt" {
-				needed = append(needed, name)
-			}
+		address, cache := dir+"/"+name, cacheForGood
+		if strings.HasPrefix(name, "app/") {
+			address, cache = "/"+name, cacheForADay
+		}
+		if name == "sw.js" {
+			continue
+		}
+		add(address, cache, a)
+		if path.Ext(name) != ".txt" {
+			needed = append(needed, address)
 		}
 	}
 	add("/", cacheNever, index)

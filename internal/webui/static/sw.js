@@ -5,7 +5,7 @@
 // The server fills in the names, so a new version of the page comes with a new script.
 
 const DIRECTORY = '%ASSETS%';
-const FILES = '%FILES%'.split(' ');
+const FILES = '%FILES%'.split(' '); // with their paths
 const PAGE = `${DIRECTORY}/index.html`;
 const CACHE = `bitwizard ${DIRECTORY}`;
 
@@ -16,9 +16,8 @@ const kept = (path) => caches.match(path, { cacheName: CACHE, ignoreVary: true }
 
 /** Fetches the files that are not here yet. */
 async function fill() {
-  const paths = FILES.map((name) => `${DIRECTORY}/${name}`);
-  const here = await Promise.all(paths.map(kept));
-  await (await caches.open(CACHE)).addAll(paths.filter((_, i) => !here[i]));
+  const here = await Promise.all(FILES.map(kept));
+  await (await caches.open(CACHE)).addAll(FILES.filter((_, i) => !here[i]));
 }
 
 addEventListener('install', (event) => {
@@ -55,8 +54,8 @@ addEventListener('fetch', (event) => {
   if (origin !== location.origin || request.method !== 'GET') return;
   if (request.mode === 'navigate') {
     if (pathname === '/') event.respondWith(page(request));
-  } else if (pathname.startsWith('/assets/')) {
-    // The address names the content, so a file that is here is the right one.
+  } else if (/^\/(assets|app)\//.test(pathname)) {
+    // What is here belongs to this version. The page of another one names other files.
     event.respondWith(kept(pathname).then((file) => file ?? fetch(request)));
   }
 });
