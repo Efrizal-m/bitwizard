@@ -164,6 +164,7 @@ const app = {
 
   /** Fetches changes from the server; by hand, or quietly when the page comes back into view. */
   async refresh(byHand) {
+    if (byHand) retryAfter = RETRY_FIRST;
     try {
       const version = () => {
         const item = app.items.find(({ id }) => id === app.route?.id);
@@ -353,6 +354,7 @@ function close() {
   ticket++;
   clearTimeout(noticeTimer);
   clearTimeout(retryTimer);
+  retryAfter = RETRY_FIRST;
   notice.replaceChildren();
   for (const dialog of document.querySelectorAll('dialog')) dialog.remove();
 }
