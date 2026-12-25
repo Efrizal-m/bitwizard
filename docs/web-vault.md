@@ -128,7 +128,7 @@ Penilaian yang sama berlaku untuk master password baru dan password ekspor.
 - Hanya alamat `http` dan `https` yang menjadi tautan.
 - Server menolak permintaan yang mengubah data bila berasal dari situs lain.
 - Master password diminta lagi untuk mengubah verifikasi dua langkah, menghubungkan atau memutuskan
-  Google Drive, dan mengekspor. Halaman yang ditinggal terbuka tidak cukup untuk itu.
+  Google Drive dan notifikasi, dan mengekspor. Halaman yang ditinggal terbuka tidak cukup untuk itu.
 
 ## Batasan
 
@@ -140,7 +140,7 @@ Penilaian yang sama berlaku untuk master password baru dan password ekspor.
 - Kalau secret TOTP sebuah akun disimpan di vault, password dan kodenya berada di tempat yang sama.
   Untuk akun terpenting, seperti email dan akun Google yang menyimpan backup, aplikasi autentikator
   terpisah tetap lebih aman.
-- Peringatan backup yang gagal hanya tampil di dalam aplikasi. Belum ada email atau notifikasi.
+- Peringatan di luar aplikasi, misalnya saat backup gagal, hanya datang kalau [notifikasi](notifikasi.md) sudah diatur.
 - Salinan offline di browser hanya bisa dibaca, dan bukan pengganti [backup](backup.md).
 
 ## Pengujian
@@ -153,5 +153,5 @@ cd e2e && npm ci && npx playwright install && npx playwright test
 Tes menjalankan server sungguhan dengan direktori data kosong, dalam ukuran laptop dan HP. CI
 menjalankannya di Chromium, Firefox, dan WebKit. Untuk satu mesin saja: `BROWSERS=chromium npx playwright test`.
 Tes langsung gagal bila halaman memuat sesuatu dari luar server, melanggar Content-Security-Policy,
-atau memunculkan error skrip. Google diperankan oleh server tiruan (`e2e/tests/google.js`), dan Tailscale
-oleh proxy HTTPS yang mengirim header yang sama.
+atau memunculkan error skrip. Google, Telegram, ntfy, dan server email diperankan oleh server tiruan
+(`e2e/tests/google.js` dan `messengers.js`), dan Tailscale oleh proxy HTTPS yang mengirim header yang sama.

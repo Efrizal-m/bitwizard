@@ -67,7 +67,7 @@ export class FakeNtfy extends WebService {
 export class FakeMail {
   letters = [];
   user = 'budi@gmail.example';
-  password = 'abcd efgh ijkl mnop';
+  password = 'abcdefghijklmnop';
 
   async start() {
     const pair = selfSigned();

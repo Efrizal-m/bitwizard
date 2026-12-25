@@ -15,7 +15,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
-| M5 | Riwayat password, kesehatan password, dan akses offline. Menyusul: notifikasi, passkey | Berjalan |
+| M5 | Riwayat password, kesehatan password, akses offline, dan notifikasi. Menyusul: passkey | Berjalan |
 
 Yang sudah berjalan:
 
@@ -39,6 +39,8 @@ Yang sudah berjalan:
   menyimpan login baru, membuat password, dan tetap berfungsi saat server tidak terjangkau.
 - Kode verifikasi enam angka untuk akun yang secret TOTP-nya tersimpan, di web vault, ekstensi, dan CLI.
 - Lima password terakhir setiap item tetap tersimpan, dan bisa dipakai lagi.
+- Notifikasi lewat Telegram, ntfy, atau email saat ada login baru, percobaan masuk yang gagal berulang kali,
+  perubahan keamanan akun, atau backup yang gagal.
 - Laporan kesehatan password: mana yang mudah ditebak dan mana yang dipakai di lebih dari satu situs. Kalau
   kamu memintanya, juga mana yang pernah bocor menurut Have I Been Pwned, tanpa mengirim password-nya.
 
@@ -68,6 +70,7 @@ Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md), [docs/web-vault.md
 - [Tes dan deploy ke VPS](docs/deploy-vps.md)
 - [Backup ke Google Drive dan pemulihan](docs/backup.md)
 - [Memakai dari HP lewat Tailscale](docs/akses-hp.md)
+- [Notifikasi lewat Telegram, ntfy, atau email](docs/notifikasi.md)
 - [Ekstensi untuk Chrome dan Firefox](docs/ekstensi.md)
 
 ## Mulai cepat
@@ -128,6 +131,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 | `internal/store` | Penyimpanan SQLite dan migrasi skema |
 | `internal/server` | HTTP API, sesi, pembatasan login, verifikasi dua langkah |
 | `internal/backup` | Backup terenkripsi, jadwalnya, dan Google Drive |
+| `internal/notify` | Notifikasi: kejadian mana yang diberitahukan, antreannya, dan pengirimannya |
 | `internal/keyring` | Enkripsi rahasia yang harus bisa dibaca lagi oleh server |
 | `internal/totp` | Kode verifikasi (RFC 6238), untuk masuk ke server ini dan untuk akun di dalam vault |
 | `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI, web vault, dan ekstensi |
@@ -144,7 +148,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 
 - Tanpa koneksi ke server, vault hanya bisa dibaca.
 - Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
-- Kegagalan backup diberitahukan di dalam aplikasi, belum lewat email atau notifikasi.
+- Notifikasi dikirim oleh server itu sendiri, jadi server yang mati tidak bisa memberi tahu.
 - Passkey tidak bisa diimpor atau disimpan.
 - Kata-kata passphrase berbahasa Inggris, dari daftar kata EFF.
 - Driver SQLite yang dipakai adalah `github.com/ncruces/go-sqlite3` (pure Go, tanpa CGO). Kode

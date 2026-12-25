@@ -76,6 +76,7 @@ jobs:
           make release ARCHS="$arch"
           mv "dist/linux-$arch" package
           cp deploy/smoke.sh deploy/install.sh deploy/tailscale.sh deploy/bitwizard.service package/
+          CGO_ENABLED=0 GOARCH="$arch" go test -c -o package/services.test ./internal/notify
 
       - name: Copy to the server
         run: |
@@ -86,6 +87,12 @@ jobs:
 
       - name: Smoke test on the server
         run: ssh vps "bash '$REMOTE_DIR/smoke.sh' '$REMOTE_DIR'"
+
+      # Whether notifications can leave the server. It sends two messages about nobody to a
+      # random topic on ntfy.sh, and only greets the others. An outage there blocks nothing.
+      - name: Reach Telegram, ntfy.sh and Gmail from the server
+        continue-on-error: true
+        run: ssh vps "cd '$REMOTE_DIR' && BITWIZARD_LIVE_TESTS=1 ./services.test -test.v -test.timeout 2m -test.run '^TestLive$'"
 
       - name: Install or upgrade the service
         if: ${{ inputs.deploy }}

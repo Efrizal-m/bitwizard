@@ -334,7 +334,8 @@ func TestEmail(t *testing.T) {
 			if implicit {
 				b.implicitTLS = f.port
 			}
-			ch := api.NotifyChannel{Kind: api.NotifyEmail, Server: "localhost", Port: f.port, Username: "budi@gmail.example", Password: mailPassword, To: "budi@example.com"}
+			ch := api.NotifyChannel{Kind: api.NotifyEmail, Server: "localhost", Port: f.port, Username: "budi@gmail.example", To: "budi@example.com",
+				Password: "abcd efgh\u00a0ijkl mnop\n"} // the way it comes from Google's page
 			b.must(b.Connect(t.Context(), ch, "Asia/Jakarta", b.by()))
 			subject, _ := new(mime.WordDecoder).DecodeHeader(f.letters[0].Header.Get("Subject"))
 			b.must(b.Confirm(t.Context(), digits.FindString(subject)))

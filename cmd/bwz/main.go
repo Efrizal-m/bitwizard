@@ -38,6 +38,8 @@ Account
   2fa        two-factor sign-in            [status | enable | disable | codes] [--code CODE]
   sessions   list signed-in devices        [--revoke ID | --revoke-all]
   audit      show recent security events   [--limit N]
+  notify     show where the server reports [--test]
+             sign-ins and failures
   status     show where this device is signed in
 
 Vault
@@ -93,7 +95,7 @@ func run(args []string) error {
 	ctx := context.Background() // every request to the server has a time limit of its own
 	commands := map[string]func(context.Context, []string) error{
 		"setup": cmdSetup, "login": cmdLogin, "logout": cmdLogout, "passwd": cmdPasswd,
-		"sessions": cmdSessions, "audit": cmdAudit, "status": cmdStatus, "list": cmdList,
+		"sessions": cmdSessions, "audit": cmdAudit, "notify": cmdNotify, "status": cmdStatus, "list": cmdList,
 		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "health": cmdHealth, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
 		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,

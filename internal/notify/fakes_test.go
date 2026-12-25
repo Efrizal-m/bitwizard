@@ -192,7 +192,7 @@ type fakeMail struct {
 	refuseTo   bool
 }
 
-const mailPassword = "abcd efgh ijkl mnop"
+const mailPassword = "abcdefghijklmnop"
 
 func newMail(t *testing.T, implicit bool) *fakeMail {
 	t.Helper()

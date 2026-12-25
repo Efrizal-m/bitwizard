@@ -142,7 +142,7 @@ diubah tanpa terdeteksi. Parameter Argon2id di header tunduk pada batas yang sam
 | Dibuat oleh | server, setiap hari | klien, atas permintaan pengguna |
 | Dibuka dengan | master password saat backup dibuat | password yang dipilih saat mengekspor |
 | Label HKDF | `bitwizard/v1/backup` | `bitwizard/v1/export` |
-| Isi | akun, item yang masih terenkripsi, setelan verifikasi dua langkah, log keamanan, koneksi Drive | item yang sudah didekripsi |
+| Isi | akun, item yang masih terenkripsi, setelan verifikasi dua langkah, log keamanan, koneksi Drive, tujuan notifikasi | item yang sudah didekripsi |
 
 Server butuh kunci backup supaya bisa menulis backup tanpa ditemani. Kunci itu diserahkan klien sesudah
 login atau membuka vault, disertai kunci autentikasi sebagai bukti. Yang bisa dibuka dengan kunci itu
@@ -166,10 +166,10 @@ database atau file backup tidak terhalang olehnya.
 
 ## Rahasia yang disimpan server
 
-Tiga hal harus bisa dibaca lagi oleh server: secret verifikasi dua langkah, kunci backup, dan koneksi ke
-Google Drive. Ketiganya disimpan di database dalam envelope, dengan kunci acak 32 byte dari file terpisah
-(`server.key`). Salinan database saja tidak membocorkannya. Orang yang menguasai server bisa membaca
-keduanya, tetapi tetap tidak bisa membuka vault.
+Empat hal harus bisa dibaca lagi oleh server: secret verifikasi dua langkah, kunci backup, koneksi ke
+Google Drive, dan tujuan notifikasi beserta token atau password-nya. Semuanya disimpan di database dalam
+envelope, dengan kunci acak 32 byte dari file terpisah (`server.key`). Salinan database saja tidak
+membocorkannya. Orang yang menguasai server bisa membaca keduanya, tetapi tetap tidak bisa membuka vault.
 
 ## Pemeriksaan kebocoran
 

@@ -100,6 +100,9 @@ bwz phone list --trash | grep -q "Smoke Login" || fail "trashed item missing fro
 bwz phone restore "Smoke Login"
 bwz laptop list | grep -q "Smoke Login" || fail "restored item missing on the laptop"
 
+step "notifications are off until the owner sets them up"
+bwz laptop notify | grep "Notifications are off" || fail "unexpected answer about notifications"
+
 step "wrong master password is refused"
 if BWZ_PASSWORD="definitely the wrong one" bwz laptop list >/dev/null 2>&1; then
 	fail "vault unlocked with a wrong master password"

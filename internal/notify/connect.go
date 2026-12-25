@@ -41,7 +41,10 @@ type pending struct {
 var (
 	botToken  = regexp.MustCompile(`^[0-9]{3,20}:[A-Za-z0-9_-]{20,100}$`)
 	topicName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	hostName  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	// Google shows an app password in four groups, but only the letters belong to it. The
+	// space between them can be one that does not break the line.
+	appPassword = regexp.MustCompile(`^\s*([a-z]{4})[ \x{a0}]([a-z]{4})[ \x{a0}]([a-z]{4})[ \x{a0}]([a-z]{4})\s*$`)
+	hostName    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 )
 
 // check tidies up the settings of a channel and refuses those that cannot work.
@@ -68,6 +71,7 @@ func check(ch *api.NotifyChannel) error {
 			return bad("this is not an access token of ntfy")
 		}
 	case api.NotifyEmail:
+		ch.Password = appPassword.ReplaceAllString(ch.Password, "$1$2$3$4")
 		to, err := mail.ParseAddress(ch.To)
 		if err != nil || to.Address != ch.To || strings.ContainsFunc(ch.To, func(c rune) bool { return c <= ' ' || c > '~' }) {
 			return bad("the address to send to is not an e-mail address")

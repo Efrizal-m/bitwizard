@@ -12,8 +12,9 @@ sudah dihubungkan. Yang dibutuhkan untuk memulihkannya hanya file itu dan master
 
 Tanggal di nama file memakai UTC, jadi sebelum pukul 07.00 WIB masih tanggal kemarin.
 
-Isinya semua item termasuk sampah, akun, setelan verifikasi dua langkah, log keamanan, dan koneksi ke
-Google Drive. Perangkat yang sedang masuk tidak ikut, jadi setelah pemulihan semuanya harus masuk lagi.
+Isinya semua item termasuk sampah, akun, setelan verifikasi dua langkah, log keamanan, koneksi ke Google
+Drive, dan tujuan notifikasi. Perangkat yang sedang masuk tidak ikut, jadi setelah pemulihan semuanya harus
+masuk lagi.
 
 Backup mulai dibuat setelah vault dibuka satu kali dengan versi yang mendukungnya, karena server
 menunggu kunci backup dari perangkatmu.
@@ -94,7 +95,7 @@ bwz recover bitwizard-2026-12-25.bitwizard --check
 ```
 
 Kalau backup gagal, peringatannya tampil di atas daftar item, dan penyebabnya di halaman Backup. Server
-mencoba lagi setiap jam.
+mencoba lagi setiap jam. Supaya kamu juga tahu saat tidak membuka BitWizard, atur [notifikasi](notifikasi.md).
 
 ## Memulihkan ke server baru
 
@@ -114,7 +115,7 @@ mencoba lagi setiap jam.
 7. Kalau memakai HP, jalankan `bitwizard-tailscale` di server baru dan hapus server lama dari daftar
    mesin Tailscale.
 
-Backup ke Google Drive berlanjut sendiri dari server baru. Lewat CLI, langkah 5 menjadi:
+Backup ke Google Drive dan notifikasi berlanjut sendiri dari server baru. Lewat CLI, langkah 5 menjadi:
 
 ```sh
 bwz recover bitwizard-2026-12-25.bitwizard --server http://127.0.0.1:8222
@@ -131,7 +132,7 @@ ssh -t -L 8333:127.0.0.1:8333 root@ALAMAT_VPS \
 
 Buka <http://127.0.0.1:8333> dan pulihkan dari backup. Token setup-nya ditampilkan oleh
 `ssh root@ALAMAT_VPS cat /root/latihan/setup-token`. **Hilangkan centang "Teruskan backup ke Google
-Drive"**, supaya latihan ini tidak menyentuh backup yang asli.
+Drive dan notifikasi"**, supaya latihan ini tidak menyentuh backup yang asli.
 
 Setelah selesai, tekan Ctrl+C, lalu hapus datanya dengan `ssh root@ALAMAT_VPS rm -r /root/latihan`.
 

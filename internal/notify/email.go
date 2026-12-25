@@ -53,22 +53,26 @@ func codeOf(err error) string {
 	return api.CodeNotifyUnreachable
 }
 
-func (s *services) converse(conn net.Conn, ch api.NotifyChannel, m message) error {
+// greet starts an encrypted conversation with a mail server.
+func (s *services) greet(conn net.Conn, ch api.NotifyChannel) (*smtp.Client, error) {
 	config := &tls.Config{ServerName: ch.Server, MinVersion: tls.VersionTLS12, RootCAs: s.roots}
 	if ch.Port == s.implicitTLS {
-		conn = tls.Client(conn, config)
+		return smtp.NewClient(tls.Client(conn, config), ch.Server)
 	}
 	c, err := smtp.NewClient(conn, ch.Server)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if ch.Port != s.implicitTLS {
-		if ok, _ := c.Extension("STARTTLS"); !ok {
-			return problem(api.CodeNotifyRefused, "the mail server offers no encryption on port %d", ch.Port)
-		}
-		if err := c.StartTLS(config); err != nil {
-			return err
-		}
+	if ok, _ := c.Extension("STARTTLS"); !ok {
+		return nil, problem(api.CodeNotifyRefused, "the mail server offers no encryption on port %d", ch.Port)
+	}
+	return c, c.StartTLS(config)
+}
+
+func (s *services) converse(conn net.Conn, ch api.NotifyChannel, m message) error {
+	c, err := s.greet(conn, ch)
+	if err != nil {
+		return err
 	}
 	_, offered := c.Extension("AUTH")
 	var auth smtp.Auth
