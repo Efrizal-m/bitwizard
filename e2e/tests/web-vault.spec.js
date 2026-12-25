@@ -81,19 +81,20 @@ test('shares one vault with the command-line client', async ({ page, server }) =
 
 test('shows the two-factor code of an account, and says so if its secret is wrong', async ({ page, server, context, browserName }) => {
   const key = 'JBSWY3DPEHPK3PXP';
-  const current = () => [totp(key), totp(key, -1)];
+  // The code may change after it was shown, so what it can be is worked out last.
+  const expectCurrent = (shown) => expect([totp(key), totp(key, -1)]).toContain(shown);
   await createAccount(page, server);
   await server.cli('login', '--server', server.url, '--email', email);
   await server.cli('add', '--name', 'GitHub', '--username', 'budi', '--totp', key);
   await server.cli('add', '--name', 'Bank', '--username', 'budi', '--totp', `otpauth://totp/Bank?secret=${key}&digits=8`);
-  expect(current()).toContain(await server.cli('get', 'GitHub', '--field', 'code'));
+  expectCurrent(await server.cli('get', 'GitHub', '--field', 'code'));
   await page.getByRole('button', { name: 'Sinkronkan' }).click();
   await openItem(page, 'Bank');
   await expect(page.locator('.live .code')).toHaveText(/^\d{8}$/);
   await openItem(page, 'GitHub');
   const code = page.locator('.live .code');
   await expect(code).toHaveText(/^\d{3} \d{3}$/);
-  expect(current()).toContain((await code.innerText()).replace(' ', ''));
+  expectCurrent((await code.innerText()).replace(' ', ''));
   if (browserName === 'chromium') await context.grantPermissions(['clipboard-write'], { origin: server.url });
   await page.getByRole('button', { name: 'Salin kode verifikasi' }).click();
   await page.getByText('Kode verifikasi tersalin.').click(); // which takes the message away
