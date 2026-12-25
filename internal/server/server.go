@@ -1,0 +1,754 @@
+// Package server implements BitWizard's HTTP API.
+//
+// The server authenticates clients, stores their ciphertext and orders their changes.
+// It never receives a master password or anything that can decrypt a vault, and it
+// writes no request bodies, tokens or ciphertext to its log.
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/store"
+	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+)
+
+const (
+	sessionTTL     = 30 * 24 * time.Hour // sliding: extended while the session is used
+	touchInterval  = time.Minute
+	trashRetention = 30 * 24 * time.Hour
+	maxAuditEvents = 10000
+
+	metaServerSecret = "server_secret"
+	metaSetupToken   = "setup_token_hash"
+
+	maxEmailLen  = 254
+	maxDeviceLen = 100
+	maxAgentLen  = 200
+)
+
+// Config holds a Server's dependencies.
+type Config struct {
+	Store   *store.Store
+	Logger  *slog.Logger
+	Version string
+	// TrustProxy makes the server take the client address and scheme from
+	// X-Forwarded-For and X-Forwarded-Proto. Enable it only behind a reverse proxy
+	// that sets those headers itself; otherwise clients could spoof their address
+	// and dodge login throttling.
+	TrustProxy bool
+	// OnSetupDone runs after the account has been created.
+	OnSetupDone func()
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
+
+type Server struct {
+	st          *store.Store
+	log         *slog.Logger
+	version     string
+	trustProxy  bool
+	onSetupDone func()
+	now         func() time.Time
+	secret      []byte // keys the fake prelogin salts
+	dummyHash   []byte // compared against when the account does not exist
+	limiter     *limiter
+}
+
+// New prepares a server on top of an open store.
+func New(ctx context.Context, cfg Config) (*Server, error) {
+	s := &Server{
+		st: cfg.Store, log: cfg.Logger, version: cfg.Version, trustProxy: cfg.TrustProxy,
+		onSetupDone: cfg.OnSetupDone, now: cfg.Now, dummyHash: randomBytes(sha256.Size),
+	}
+	if s.log == nil {
+		s.log = slog.New(slog.DiscardHandler)
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	s.limiter = newLimiter(s.now)
+	secret, err := s.st.GetMeta(ctx, metaServerSecret)
+	if errors.Is(err, store.ErrNotFound) {
+		secret = randomBytes(32)
+		err = s.st.SetMeta(ctx, metaServerSecret, secret)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.secret = secret
+	return s, nil
+}
+
+// NewSetupToken returns a fresh setup token while no account exists, replacing any
+// earlier one, or "" once the server is initialised. Only the token's hash is stored.
+func (s *Server) NewSetupToken(ctx context.Context) (string, error) {
+	n, err := s.st.CountUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return "", s.st.DeleteMeta(ctx, metaSetupToken)
+	}
+	token := randomToken()
+	sum := sha256.Sum256([]byte(token))
+	return token, s.st.SetMeta(ctx, metaSetupToken, sum[:])
+}
+
+// Handler returns the HTTP handler for the whole API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET "+api.Prefix+"/status", s.handleStatus)
+	mux.HandleFunc("POST "+api.Prefix+"/setup", s.handleSetup)
+	mux.HandleFunc("POST "+api.Prefix+"/auth/prelogin", s.handlePrelogin)
+	mux.HandleFunc("POST "+api.Prefix+"/auth/login", s.handleLogin)
+	mux.HandleFunc("POST "+api.Prefix+"/auth/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("GET "+api.Prefix+"/sessions", s.auth(s.handleListSessions))
+	mux.HandleFunc("DELETE "+api.Prefix+"/sessions", s.auth(s.handleRevokeAllSessions))
+	mux.HandleFunc("DELETE "+api.Prefix+"/sessions/{id}", s.auth(s.handleRevokeSession))
+	mux.HandleFunc("GET "+api.Prefix+"/sync", s.auth(s.handleSync))
+	mux.HandleFunc("POST "+api.Prefix+"/items", s.auth(s.handleCreateItem))
+	mux.HandleFunc("PUT "+api.Prefix+"/items/{id}", s.auth(s.handleUpdateItem))
+	mux.HandleFunc("DELETE "+api.Prefix+"/items/{id}", s.auth(s.handleDeleteItem))
+	mux.HandleFunc("POST "+api.Prefix+"/items/{id}/restore", s.auth(s.handleRestoreItem))
+	mux.HandleFunc("POST "+api.Prefix+"/account/password", s.auth(s.handleChangePassword))
+	mux.HandleFunc("GET "+api.Prefix+"/audit", s.auth(s.handleAudit))
+	return s.middleware(mux)
+}
+
+// Maintain runs the periodic housekeeping once: expired sessions, items that have
+// been in the trash for longer than the retention period, and stale throttle state.
+func (s *Server) Maintain(ctx context.Context) {
+	now := s.now()
+	if err := s.st.DeleteExpiredSessions(ctx, now.UnixMilli()); err != nil {
+		s.log.Error("maintenance: expire sessions", "err", err)
+	}
+	n, err := s.st.PurgeTrashedBefore(ctx, now.Add(-trashRetention).UnixMilli(), now.UnixMilli())
+	if err != nil {
+		s.log.Error("maintenance: purge trash", "err", err)
+	} else if n > 0 {
+		s.log.Info("maintenance: purged trashed items", "count", n)
+	}
+	if err := s.st.PruneAudit(ctx, maxAuditEvents); err != nil {
+		s.log.Error("maintenance: prune audit log", "err", err)
+	}
+	s.limiter.sweep()
+}
+
+// RunMaintenance calls Maintain at the given interval until ctx is cancelled.
+func (s *Server) RunMaintenance(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		s.Maintain(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// ---- middleware ----
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.status, w.wrote = code, true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (s *Server) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		if r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https") {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.log.Error("panic in handler", "path", r.URL.Path, "panic", fmt.Sprint(rec))
+				if !sw.wrote {
+					fail(sw, http.StatusInternalServerError, api.CodeInternal, "internal error")
+				}
+			}
+			// Only the path is logged: no query string, headers or body.
+			s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
+				"ms", time.Since(start).Milliseconds(), "ip", s.clientIP(r))
+		}()
+		next.ServeHTTP(sw, r)
+	})
+}
+
+type authed struct {
+	user    *store.User
+	session *store.Session
+}
+
+// auth resolves the bearer token to a live session before calling next.
+func (s *Server) auth(next func(http.ResponseWriter, *http.Request, authed)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "missing session token")
+			return
+		}
+		ctx, now := r.Context(), s.now()
+		sum := sha256.Sum256([]byte(token))
+		sess, err := s.st.SessionByTokenHash(ctx, sum[:], now.UnixMilli())
+		if errors.Is(err, store.ErrNotFound) {
+			fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "session expired or revoked")
+			return
+		}
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		user, err := s.st.UserByID(ctx, sess.UserID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if now.UnixMilli()-sess.LastSeenAt >= touchInterval.Milliseconds() {
+			sess.LastSeenAt, sess.ExpiresAt = now.UnixMilli(), now.Add(sessionTTL).UnixMilli()
+			if err := s.st.TouchSession(ctx, sess.ID, sess.LastSeenAt, sess.ExpiresAt); err != nil {
+				s.log.Error("touch session", "err", err)
+			}
+		}
+		next(w, r, authed{user: user, session: sess})
+	}
+}
+
+// ---- public endpoints ----
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.Ping(r.Context()); err != nil {
+		fail(w, http.StatusServiceUnavailable, api.CodeInternal, "database unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	n, err := s.st.CountUsers(r.Context())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Status{Initialized: n > 0, Version: s.version})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req api.SetupRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	ctx, ipKey := r.Context(), "setup:"+s.clientIP(r)
+	if s.throttled(w, ipKey) {
+		return
+	}
+	want, err := s.st.GetMeta(ctx, metaSetupToken)
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusConflict, api.CodeInitialized, "this server already has an account")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	got := sha256.Sum256([]byte(req.SetupToken))
+	if subtle.ConstantTimeCompare(got[:], want) != 1 {
+		s.limiter.fail(ipKey)
+		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "invalid setup token")
+		return
+	}
+	email, ok := normalizeEmail(req.Email)
+	switch {
+	case !ok:
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid email address")
+		return
+	case !vaultcrypto.ValidID(req.UserID):
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid user ID")
+		return
+	case req.KDF.Validate() != nil:
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "KDF parameters outside the accepted range")
+		return
+	case len(req.AuthKey) != vaultcrypto.KeySize || len(req.WrappedVaultKey) != vaultcrypto.WrappedKeySize:
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed key material")
+		return
+	}
+	now := s.now().UnixMilli()
+	err = s.st.CreateFirstUser(ctx, store.User{
+		ID: req.UserID, Email: email, KDF: req.KDF, AuthHash: vaultcrypto.AuthHash(req.AuthKey),
+		WrappedVaultKey: req.WrappedVaultKey, CreatedAt: now,
+	})
+	if errors.Is(err, store.ErrInitialized) {
+		fail(w, http.StatusConflict, api.CodeInitialized, "this server already has an account")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if err := s.st.DeleteMeta(ctx, metaSetupToken); err != nil {
+		s.log.Error("delete setup token", "err", err)
+	}
+	if s.onSetupDone != nil {
+		s.onSetupDone()
+	}
+	s.audit(r, req.UserID, "account_created", "")
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) handlePrelogin(w http.ResponseWriter, r *http.Request) {
+	var req api.PreloginRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	email, ok := normalizeEmail(req.Email)
+	if !ok {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid email address")
+		return
+	}
+	user, err := s.st.UserByEmail(r.Context(), email)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, api.PreloginResponse{KDF: user.KDF})
+	case errors.Is(err, store.ErrNotFound):
+		// Answer for unknown accounts as for real ones, with a salt that stays the
+		// same for a given email, so this endpoint does not reveal who has an account.
+		mac := hmac.New(sha256.New, s.secret)
+		mac.Write([]byte("prelogin-salt\x00" + email))
+		writeJSON(w, http.StatusOK, api.PreloginResponse{KDF: vaultcrypto.KDFParams{
+			Alg: vaultcrypto.AlgArgon2id, MemKiB: vaultcrypto.DefaultMemKiB, Time: vaultcrypto.DefaultTime,
+			Threads: vaultcrypto.DefaultThreads, Salt: mac.Sum(nil)[:vaultcrypto.SaltSize],
+		}})
+	default:
+		s.internal(w, r, err)
+	}
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req api.LoginRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	email, ok := normalizeEmail(req.Email)
+	if !ok || len(req.AuthKey) != vaultcrypto.KeySize {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed login request")
+		return
+	}
+	ctx, ip, now := r.Context(), s.clientIP(r), s.now()
+	ipKey, acctKey := "ip:"+ip, "acct:"+email
+	if s.throttled(w, ipKey, acctKey) {
+		return
+	}
+	user, err := s.st.UserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.internal(w, r, err)
+		return
+	}
+	want, userID := s.dummyHash, ""
+	if user != nil {
+		want, userID = user.AuthHash, user.ID
+	}
+	if match := subtle.ConstantTimeCompare(vaultcrypto.AuthHash(req.AuthKey), want) == 1; user == nil || !match {
+		s.limiter.fail(ipKey)
+		s.limiter.fail(acctKey)
+		s.audit(r, userID, "login_failed", "")
+		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "invalid email or master password")
+		return
+	}
+	s.limiter.reset(ipKey)
+	s.limiter.reset(acctKey)
+
+	token := randomToken()
+	sum := sha256.Sum256([]byte(token))
+	sess := store.Session{
+		ID: vaultcrypto.NewID(), UserID: user.ID, TokenHash: sum[:], DeviceName: cleanText(req.DeviceName, maxDeviceLen, "unknown"),
+		CreatedAt: now.UnixMilli(), LastSeenAt: now.UnixMilli(), ExpiresAt: now.Add(sessionTTL).UnixMilli(),
+		IP: ip, UserAgent: cleanText(r.UserAgent(), maxAgentLen, "unknown"),
+	}
+	if err := s.st.CreateSession(ctx, sess); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.audit(r, user.ID, "login_success", sess.DeviceName)
+	writeJSON(w, http.StatusOK, api.LoginResponse{
+		SessionToken: token, SessionID: sess.ID, ExpiresAt: sess.ExpiresAt,
+		UserID: user.ID, KDF: user.KDF, WrappedVaultKey: user.WrappedVaultKey,
+	})
+}
+
+// ---- authenticated endpoints ----
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, a authed) {
+	if _, err := s.st.DeleteSession(r.Context(), a.user.ID, a.session.ID); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.audit(r, a.user.ID, "logout", a.session.DeviceName)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, a authed) {
+	list, err := s.st.ListSessions(r.Context(), a.user.ID, s.now().UnixMilli())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := api.SessionList{Sessions: make([]api.Session, 0, len(list))}
+	for _, x := range list {
+		out.Sessions = append(out.Sessions, api.Session{
+			ID: x.ID, DeviceName: x.DeviceName, CreatedAt: x.CreatedAt, LastSeenAt: x.LastSeenAt,
+			ExpiresAt: x.ExpiresAt, IP: x.IP, UserAgent: x.UserAgent, Current: x.ID == a.session.ID,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request, a authed) {
+	ok, err := s.st.DeleteSession(r.Context(), a.user.ID, r.PathValue("id"))
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !ok {
+		fail(w, http.StatusNotFound, api.CodeNotFound, "session not found")
+		return
+	}
+	s.audit(r, a.user.ID, "session_revoked", "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request, a authed) {
+	if err := s.st.DeleteAllSessions(r.Context(), a.user.ID); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.audit(r, a.user.ID, "all_sessions_revoked", "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, a authed) {
+	since, ok := queryInt(r, "since", 0)
+	if !ok || since < 0 {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "since must be a non-negative integer")
+		return
+	}
+	items, latest, err := s.st.ItemsSince(r.Context(), a.user.ID, since)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := api.SyncResponse{LatestRev: latest, Items: make([]api.Item, 0, len(items))}
+	for i := range items {
+		out.Items = append(out.Items, toAPIItem(&items[i]))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.CreateItemRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if !vaultcrypto.ValidID(req.ID) || !validBlob(req.Blob) {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID or ciphertext size")
+		return
+	}
+	it, err := s.st.CreateItem(r.Context(), a.user.ID, req.ID, req.Blob, s.now().UnixMilli())
+	if err != nil {
+		s.itemError(w, r, nil, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toAPIItem(it))
+}
+
+func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.UpdateItemRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if !validBlob(req.Blob) {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid ciphertext size")
+		return
+	}
+	it, err := s.st.UpdateItem(r.Context(), a.user.ID, r.PathValue("id"), req.Blob, req.BaseRev, s.now().UnixMilli())
+	if err != nil {
+		s.itemError(w, r, it, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAPIItem(it))
+}
+
+// handleDeleteItem moves an item to the trash, or erases it when purge=1 is given.
+func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request, a authed) {
+	baseRev, ok := queryInt(r, "base_rev", -1)
+	if !ok || baseRev < 0 {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "base_rev is required")
+		return
+	}
+	op := s.st.TrashItem
+	if r.URL.Query().Get("purge") == "1" {
+		op = s.st.PurgeItem
+	}
+	it, err := op(r.Context(), a.user.ID, r.PathValue("id"), baseRev, s.now().UnixMilli())
+	if err != nil {
+		s.itemError(w, r, it, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAPIItem(it))
+}
+
+func (s *Server) handleRestoreItem(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.RevRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	it, err := s.st.RestoreItem(r.Context(), a.user.ID, r.PathValue("id"), req.BaseRev, s.now().UnixMilli())
+	if err != nil {
+		s.itemError(w, r, it, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAPIItem(it))
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.ChangePasswordRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	key := "password:" + a.user.ID
+	if s.throttled(w, key) {
+		return
+	}
+	// A session token alone must not be enough to replace the credentials.
+	if subtle.ConstantTimeCompare(vaultcrypto.AuthHash(req.CurrentAuthKey), a.user.AuthHash) != 1 {
+		s.limiter.fail(key)
+		s.audit(r, a.user.ID, "password_change_failed", "")
+		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "current master password is wrong")
+		return
+	}
+	if req.KDF.Validate() != nil || len(req.AuthKey) != vaultcrypto.KeySize || len(req.WrappedVaultKey) != vaultcrypto.WrappedKeySize {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed key material or KDF parameters")
+		return
+	}
+	err := s.st.UpdateCredentials(r.Context(), a.user.ID, req.KDF, vaultcrypto.AuthHash(req.AuthKey),
+		req.WrappedVaultKey, s.now().UnixMilli(), a.session.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.limiter.reset(key)
+	s.audit(r, a.user.ID, "password_changed", "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, a authed) {
+	limit, ok := queryInt(r, "limit", 50)
+	if !ok || limit < 1 || limit > 500 {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "limit must be between 1 and 500")
+		return
+	}
+	events, err := s.st.ListAudit(r.Context(), a.user.ID, int(limit))
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out := api.AuditList{Events: make([]api.AuditEvent, 0, len(events))}
+	for _, e := range events {
+		out.Events = append(out.Events, api.AuditEvent{At: e.At, Type: e.Type, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- helpers ----
+
+// throttled answers 429 and reports true if any of the keys is locked out.
+func (s *Server) throttled(w http.ResponseWriter, keys ...string) bool {
+	var wait time.Duration
+	for _, k := range keys {
+		wait = max(wait, s.limiter.retryAfter(k))
+	}
+	if wait <= 0 {
+		return false
+	}
+	secs := int(wait/time.Second) + 1
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeJSON(w, http.StatusTooManyRequests, api.Error{
+		Code: api.CodeRateLimited, Message: "too many failed attempts; try again later", RetryAfter: secs,
+	})
+	return true
+}
+
+func (s *Server) audit(r *http.Request, userID, typ, detail string) {
+	err := s.st.AddAudit(r.Context(), store.AuditEvent{
+		UserID: userID, Type: typ, At: s.now().UnixMilli(), IP: s.clientIP(r),
+		UserAgent: cleanText(r.UserAgent(), maxAgentLen, "unknown"), Detail: detail,
+	})
+	if err != nil {
+		s.log.Error("write audit event", "type", typ, "err", err)
+	}
+}
+
+func (s *Server) itemError(w http.ResponseWriter, r *http.Request, current *store.Item, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, http.StatusNotFound, api.CodeNotFound, "item not found")
+	case errors.Is(err, store.ErrExists):
+		fail(w, http.StatusConflict, api.CodeExists, "an item with this ID already exists")
+	case errors.Is(err, store.ErrTrashed):
+		fail(w, http.StatusConflict, api.CodeTrashed, "item is in the trash; restore it first")
+	case errors.Is(err, store.ErrConflict):
+		e := api.Error{Code: api.CodeConflict, Message: "item was changed elsewhere; sync and try again"}
+		if current != nil {
+			it := toAPIItem(current)
+			e.Item = &it
+		}
+		writeJSON(w, http.StatusConflict, e)
+	default:
+		s.internal(w, r, err)
+	}
+}
+
+func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Error("request failed", "path", r.URL.Path, "err", err)
+	fail(w, http.StatusInternalServerError, api.CodeInternal, "internal error")
+}
+
+// clientIP returns the address used for throttling and the audit log.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.trustProxy {
+		// The rightmost entry is the one our own proxy appended.
+		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func toAPIItem(it *store.Item) api.Item {
+	return api.Item{
+		ID: it.ID, Rev: it.Rev, Blob: it.Blob, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+		DeletedAt: it.DeletedAt, Purged: it.PurgedAt != nil,
+	}
+}
+
+func validBlob(b []byte) bool {
+	return len(b) >= vaultcrypto.Overhead && len(b) <= api.MaxBlobSize
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, api.Error{Code: code, Message: message})
+}
+
+// decode reads a bounded JSON body into v and answers 400 if it cannot.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, api.MaxRequestSize)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed or oversized JSON body")
+		return false
+	}
+	return true
+}
+
+func queryInt(r *http.Request, name string, fallback int64) (int64, bool) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return fallback, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	return n, err == nil
+}
+
+// normalizeEmail lower-cases and trims an address and applies a loose sanity check.
+// The address is only an account name here; nothing is ever sent to it.
+func normalizeEmail(raw string) (string, bool) {
+	e := strings.ToLower(strings.TrimSpace(raw))
+	at := strings.IndexByte(e, '@')
+	if len(e) > maxEmailLen || at < 1 || at != strings.LastIndexByte(e, '@') || at == len(e)-1 {
+		return "", false
+	}
+	for _, c := range e {
+		if c <= ' ' || c == 0x7f {
+			return "", false
+		}
+	}
+	return e, true
+}
+
+// cleanText makes client-supplied labels safe to store and show: valid UTF-8, no
+// control characters, bounded length.
+func cleanText(raw string, limit int, fallback string) string {
+	var b strings.Builder
+	for _, c := range strings.ToValidUTF8(raw, "") {
+		if c < ' ' || c == 0x7f {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(c) > limit {
+			break
+		}
+		b.WriteRune(c)
+	}
+	if out := strings.TrimSpace(b.String()); out != "" {
+		return out
+	}
+	return fallback
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
+func randomToken() string {
+	return base64.RawURLEncoding.EncodeToString(randomBytes(32))
+}

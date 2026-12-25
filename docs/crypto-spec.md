@@ -1,0 +1,137 @@
+# Spesifikasi kripto BitWizard, format versi 1
+
+Dokumen ini menjelaskan semua operasi kriptografi yang dilakukan klien. Implementasinya ada di
+`internal/vaultcrypto`. Server tidak pernah menjalankan satu pun operasi di bawah ini selain
+menghitung hash kunci autentikasi.
+
+## Primitif
+
+| Fungsi | Algoritma | Sumber implementasi |
+|---|---|---|
+| Peregangan password | Argon2id versi 0x13 | `golang.org/x/crypto/argon2` |
+| Turunan sub-kunci | HKDF-SHA256 (RFC 5869) | `crypto/hkdf` |
+| Enkripsi terautentikasi | XChaCha20-Poly1305, nonce 24 byte | `golang.org/x/crypto/chacha20poly1305` |
+| Hash | SHA-256 | `crypto/sha256` |
+| Acak | CSPRNG sistem operasi | `crypto/rand` |
+
+Tidak ada algoritma buatan sendiri. Semua kunci berukuran 32 byte.
+
+## Hierarki kunci
+
+```
+master password (byte UTF-8 persis seperti diketik)
+        |
+        |  Argon2id(salt, memori, iterasi, paralelisme) -> 32 byte
+        v
+   master key  (hanya ada sesaat di memori klien)
+        |
+        +-- HKDF-SHA256(info = "bitwizard/v1/auth") -> kunci autentikasi  (dikirim ke server saat login)
+        |
+        +-- HKDF-SHA256(info = "bitwizard/v1/kek")  -> kunci pembungkus   (tidak pernah dikirim)
+                                                            |
+                                                            v
+                                      membungkus vault key (32 byte acak, dibuat klien)
+                                                            |
+                                                            v
+                                              mengenkripsi setiap item
+```
+
+HKDF dipakai dengan salt kosong, karena master key sudah acak seragam. Label `info` yang berbeda
+membuat kedua sub-kunci saling bebas: mengetahui kunci autentikasi tidak membantu menebak kunci
+pembungkus.
+
+### Parameter Argon2id
+
+Parameter disimpan per akun bersama salt acak 16 byte, lalu dikirim server ke klien saat prelogin.
+
+| Parameter | Default akun baru | Batas yang diterima klien |
+|---|---|---|
+| Memori | 64 MiB | 19 MiB sampai 1 GiB |
+| Iterasi | 3 | 2 sampai 16 |
+| Paralelisme | 4 | 1 sampai 16 |
+
+Klien menolak parameter di luar batas. Batas bawah penting untuk keamanan: server yang diretas
+tidak boleh bisa meminta turunan kunci yang murah untuk ditebak.
+
+Hasil ukur parameter default di mesin 2 vCPU (Xeon 2,3 GHz): sekitar 0,14 detik secara native dan
+0,39 detik di WebAssembly (Node.js). Ukur ulang di perangkat terlemah yang dipakai dengan
+`go test -run '^$' -bench DeriveDefault ./internal/vaultcrypto/`.
+
+## Format envelope
+
+Semua ciphertext memakai satu format:
+
+```
+envelope = versi (1 byte, 0x01) || nonce (24 byte acak) || ciphertext || tag (16 byte)
+```
+
+Data terkait (AAD) yang diautentikasi adalah `versi || konteks`, sehingga byte versi tidak bisa
+diubah tanpa terdeteksi. Konteksnya:
+
+| Isi envelope | Kunci | Konteks |
+|---|---|---|
+| Vault key | kunci pembungkus | `"bitwizard/v1/vault-key" 0x00 user_id` |
+| Item | vault key | `"bitwizard/v1/item" 0x00 user_id 0x00 item_id` |
+
+`user_id` dan `item_id` adalah 32 karakter heksadesimal yang dibuat klien. Karena ID ikut
+diautentikasi, server tidak bisa menukar ciphertext dua item atau memindahkan ciphertext ke akun
+lain tanpa membuat dekripsi gagal.
+
+Nonce 24 byte dipilih acak untuk setiap enkripsi. Dengan ukuran itu peluang nonce berulang bisa
+diabaikan, jadi klien tidak perlu menyimpan penghitung.
+
+## Isi item
+
+Plaintext sebuah item adalah satu dokumen JSON yang berisi semua datanya: nama, username, password,
+URL, catatan, secret TOTP, field kustom, tag, dan penanda favorit. Sebelum dienkripsi, dokumen
+ditambah spasi di belakang sampai panjangnya kelipatan 256 byte. Parser JSON mengabaikan spasi
+itu, dan server hanya bisa melihat ukuran kasar item.
+
+Yang terlihat oleh server untuk setiap item hanyalah ID, nomor revisi, waktu dibuat, diubah, dan
+dihapus, serta ukuran envelope.
+
+## Autentikasi
+
+1. Klien meminta parameter KDF dan salt untuk emailnya (prelogin).
+2. Klien menurunkan kunci autentikasi dan mengirimkannya lewat TLS.
+3. Server menghitung `SHA-256("bitwizard/v1/auth-hash" 0x00 kunci_autentikasi)` dan
+   membandingkannya dengan nilai tersimpan dalam waktu konstan.
+
+Server hanya menyimpan hash itu. Database yang bocor tidak bisa dipakai untuk login. Menebak
+master password dari database yang bocor tetap harus melewati Argon2id untuk setiap tebakan.
+
+Untuk email yang tidak terdaftar, prelogin mengembalikan salt palsu yang tetap (HMAC dari email
+dengan rahasia server), sehingga jawaban prelogin tidak membocorkan ada tidaknya sebuah akun.
+
+## Ganti master password
+
+Klien menurunkan kunci baru dari password baru dengan salt baru, membungkus ulang vault key yang
+sama, lalu mengirim kunci autentikasi lama sebagai bukti bersama kunci autentikasi baru dan vault
+key terbungkus yang baru. Item tidak dienkripsi ulang. Server mencabut semua sesi lain.
+
+## Test vector
+
+`internal/vaultcrypto/testdata/vectors.json` dihasilkan oleh `gen_vectors.py`, implementasi
+referensi terpisah dalam Python (pustaka `cryptography` di atas OpenSSL, ditambah HChaCha20 yang
+ditulis dari spesifikasi dan dicek terhadap vektor draft-irtf-cfrg-xchacha). Test Go memeriksa
+bahwa turunan kunci, envelope, pembungkusan vault key, dan enkripsi item menghasilkan byte yang
+sama persis dengan referensi itu, baik pada build native maupun WebAssembly:
+
+```
+make test        # native
+make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
+```
+
+## Batasan yang diketahui
+
+- Password tidak dinormalisasi Unicode. Karakter yang sama tetapi diketik dengan urutan kode
+  berbeda di perangkat lain akan menghasilkan kunci berbeda. Passphrase ASCII aman dari masalah ini.
+- Penghapusan kunci dari memori bersifat upaya terbaik, karena garbage collector Go bisa menyalin
+  data sebelum dihapus.
+- Klien belum mengingat parameter KDF dari login sebelumnya. Penurunan parameter oleh server
+  dibatasi oleh batas bawah di atas, tetapi belum dideteksi sebagai perubahan.
+- Server yang diretas tidak bisa membaca atau memalsukan item, tetapi bisa menyembunyikan item
+  atau menyajikan kembali versi lama sebuah item yang ciphertext-nya masih sah. Klien belum
+  mendeteksi hal itu.
+- Kerahasiaan bergantung pada kekuatan master password. Format ini tidak melindungi password yang
+  lemah dari tebakan offline setelah database bocor.

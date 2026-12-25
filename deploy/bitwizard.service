@@ -1,0 +1,43 @@
+[Unit]
+Description=BitWizard password manager server
+Documentation=https://github.com/Efrizal-m/bitwizard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bitwizard
+Group=bitwizard
+ExecStart=/usr/local/bin/bitwizardd
+Environment=BITWIZARD_LISTEN=127.0.0.1:8222
+Environment=BITWIZARD_DATA_DIR=/var/lib/bitwizard
+# Optional overrides, for example BITWIZARD_TRUST_PROXY=1 behind a reverse proxy.
+EnvironmentFile=-/etc/bitwizard/bitwizard.env
+StateDirectory=bitwizard
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=2
+
+# The service needs no privileges: it listens on a high port and writes one directory.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

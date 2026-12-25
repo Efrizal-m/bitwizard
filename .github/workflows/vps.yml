@@ -1,0 +1,96 @@
+name: VPS test
+
+# Builds the binaries, copies them to the VPS over SSH and runs the smoke test there.
+# The smoke test uses a throwaway server in a temporary directory, so it never touches
+# a live vault. With "deploy" ticked it then installs or upgrades the real service.
+#
+# Needs repository secrets VPS_HOST and VPS_SSH_KEY. See docs/deploy-vps.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Install or upgrade the bitwizard service after the test passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vps
+  cancel-in-progress: false
+
+jobs:
+  vps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Configure SSH
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "::error::Secrets VPS_HOST and VPS_SSH_KEY are not set. See docs/deploy-vps.md."
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$VPS_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::VPS_KNOWN_HOSTS is not set, so the server's host key was accepted without verification. Add it to pin the key."
+            ssh-keyscan -p "${VPS_PORT:-22}" "$VPS_HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+          {
+            echo "Host vps"
+            echo "  HostName $VPS_HOST"
+            echo "  User ${VPS_USER:-root}"
+            echo "  Port ${VPS_PORT:-22}"
+            echo "  IdentityFile ~/.ssh/deploy_key"
+            echo "  IdentitiesOnly yes"
+            echo "  BatchMode yes"
+            echo "  StrictHostKeyChecking yes"
+            echo "  ConnectTimeout 15"
+          } > ~/.ssh/config
+
+      - name: Build for the server's architecture
+        run: |
+          case "$(ssh vps uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64 | arm64) arch=arm64 ;;
+            *) echo "::error::unsupported architecture"; exit 1 ;;
+          esac
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+            -ldflags "-s -w -X main.version=$(git describe --tags --always)" -o dist/ ./cmd/...
+          cp deploy/smoke.sh deploy/install.sh deploy/bitwizard.service dist/
+
+      - name: Copy to the server
+        run: |
+          # The home directory rather than /tmp, which some servers mount noexec.
+          remote="$(ssh vps 'mktemp -d "$HOME/bitwizard-ci.XXXXXXXX"')"
+          echo "REMOTE_DIR=$remote" >> "$GITHUB_ENV"
+          scp -q dist/* "vps:$remote/"
+
+      - name: Smoke test on the server
+        run: ssh vps "bash '$REMOTE_DIR/smoke.sh' '$REMOTE_DIR'"
+
+      - name: Install or upgrade the service
+        if: ${{ inputs.deploy }}
+        run: ssh vps "bash '$REMOTE_DIR/install.sh'"
+
+      - name: Clean up
+        if: ${{ always() && env.REMOTE_DIR != '' }}
+        run: ssh vps "rm -rf '$REMOTE_DIR'"

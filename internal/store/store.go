@@ -1,0 +1,613 @@
+// Package store persists BitWizard's server state in a single SQLite file.
+//
+// Nothing stored here can decrypt a vault. Item blobs and the wrapped vault key are
+// ciphertext produced by clients; the only credential material is a hash of the
+// authentication key and hashes of session tokens.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	_ "github.com/ncruces/go-sqlite3/driver" // pure Go SQLite, registered as "sqlite3"
+
+	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+)
+
+var (
+	ErrNotFound    = errors.New("store: not found")
+	ErrExists      = errors.New("store: already exists")
+	ErrConflict    = errors.New("store: revision conflict")
+	ErrTrashed     = errors.New("store: item is in the trash")
+	ErrInitialized = errors.New("store: an account already exists")
+)
+
+// migrations are applied in order; PRAGMA user_version records how many have run.
+// Never edit an entry that has shipped. Append a new one instead.
+var migrations = [][]string{{
+	`CREATE TABLE meta (
+		key   TEXT PRIMARY KEY,
+		value BLOB NOT NULL
+	) STRICT`,
+	`CREATE TABLE users (
+		id                TEXT PRIMARY KEY,
+		email             TEXT NOT NULL UNIQUE,
+		kdf_alg           TEXT NOT NULL,
+		kdf_mem_kib       INTEGER NOT NULL,
+		kdf_time          INTEGER NOT NULL,
+		kdf_threads       INTEGER NOT NULL,
+		kdf_salt          BLOB NOT NULL,
+		auth_hash         BLOB NOT NULL,
+		wrapped_vault_key BLOB NOT NULL,
+		rev               INTEGER NOT NULL DEFAULT 0,
+		created_at        INTEGER NOT NULL,
+		updated_at        INTEGER NOT NULL
+	) STRICT`,
+	`CREATE TABLE sessions (
+		id           TEXT PRIMARY KEY,
+		user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		token_hash   BLOB NOT NULL UNIQUE,
+		device_name  TEXT NOT NULL,
+		created_at   INTEGER NOT NULL,
+		last_seen_at INTEGER NOT NULL,
+		expires_at   INTEGER NOT NULL,
+		ip           TEXT NOT NULL,
+		user_agent   TEXT NOT NULL
+	) STRICT`,
+	`CREATE TABLE items (
+		user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		id         TEXT NOT NULL,
+		rev        INTEGER NOT NULL,
+		blob       BLOB,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		deleted_at INTEGER,
+		purged_at  INTEGER,
+		PRIMARY KEY (user_id, id)
+	) STRICT`,
+	`CREATE INDEX items_by_rev ON items (user_id, rev)`,
+	`CREATE TABLE audit_events (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id    TEXT NOT NULL,
+		type       TEXT NOT NULL,
+		at         INTEGER NOT NULL,
+		ip         TEXT NOT NULL,
+		user_agent TEXT NOT NULL,
+		detail     TEXT NOT NULL
+	) STRICT`,
+}}
+
+// Store is safe for concurrent use. It serialises all access through one connection,
+// which is plenty for a personal vault and rules out write contention.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens or creates the database at path and brings its schema up to date.
+func Open(path string) (*Store, error) {
+	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	dsn := "file:" + escaped +
+		"?_pragma=journal_mode(wal)&_pragma=synchronous(full)&_pragma=foreign_keys(on)" +
+		"&_pragma=busy_timeout(5000)&_txlock=immediate"
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > len(migrations) {
+		return fmt.Errorf("database schema version %d is newer than this binary supports (%d)", version, len(migrations))
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		for _, stmt := range migrations[i] {
+			if _, err := tx.Exec(stmt); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", i+1, err)
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Close checkpoints the write-ahead log and closes the database.
+func (s *Store) Close() error {
+	s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return s.db.Close()
+}
+
+// Ping reports whether the database answers.
+func (s *Store) Ping(ctx context.Context) error {
+	var one int
+	return s.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+}
+
+// ---- meta ----
+
+func (s *Store) GetMeta(ctx context.Context, key string) ([]byte, error) {
+	var v []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return v, err
+}
+
+func (s *Store) SetMeta(ctx context.Context, key string, value []byte) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) DeleteMeta(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, key)
+	return err
+}
+
+// ---- users ----
+
+type User struct {
+	ID              string
+	Email           string
+	KDF             vaultcrypto.KDFParams
+	AuthHash        []byte
+	WrappedVaultKey []byte
+	Rev             int64
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+const userCols = `id, email, kdf_alg, kdf_mem_kib, kdf_time, kdf_threads, kdf_salt, auth_hash, wrapped_vault_key, rev, created_at, updated_at`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanUser(row scanner) (*User, error) {
+	var u User
+	err := row.Scan(&u.ID, &u.Email, &u.KDF.Alg, &u.KDF.MemKiB, &u.KDF.Time, &u.KDF.Threads, &u.KDF.Salt,
+		&u.AuthHash, &u.WrappedVaultKey, &u.Rev, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) CountUsers(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+// CreateFirstUser inserts the account, failing with ErrInitialized if one exists.
+// The check and the insert happen in one transaction.
+func (s *Store) CreateFirstUser(ctx context.Context, u User) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrInitialized
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO users (`+userCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		u.ID, u.Email, u.KDF.Alg, u.KDF.MemKiB, u.KDF.Time, u.KDF.Threads, u.KDF.Salt,
+		u.AuthHash, u.WrappedVaultKey, u.CreatedAt, u.CreatedAt)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE email = ?`, email))
+}
+
+func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id = ?`, id))
+}
+
+// UpdateCredentials replaces the account's KDF parameters, authentication hash and
+// wrapped vault key, and revokes every session except keepSessionID.
+func (s *Store) UpdateCredentials(ctx context.Context, userID string, kdf vaultcrypto.KDFParams, authHash, wrapped []byte, now int64, keepSessionID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE users SET kdf_alg = ?, kdf_mem_kib = ?, kdf_time = ?, kdf_threads = ?, kdf_salt = ?,
+		auth_hash = ?, wrapped_vault_key = ?, updated_at = ? WHERE id = ?`,
+		kdf.Alg, kdf.MemKiB, kdf.Time, kdf.Threads, kdf.Salt, authHash, wrapped, now, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepSessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---- sessions ----
+
+type Session struct {
+	ID         string
+	UserID     string
+	TokenHash  []byte
+	DeviceName string
+	CreatedAt  int64
+	LastSeenAt int64
+	ExpiresAt  int64
+	IP         string
+	UserAgent  string
+}
+
+const sessionCols = `id, user_id, token_hash, device_name, created_at, last_seen_at, expires_at, ip, user_agent`
+
+func scanSession(row scanner) (*Session, error) {
+	var x Session
+	err := row.Scan(&x.ID, &x.UserID, &x.TokenHash, &x.DeviceName, &x.CreatedAt, &x.LastSeenAt, &x.ExpiresAt, &x.IP, &x.UserAgent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &x, nil
+}
+
+func (s *Store) CreateSession(ctx context.Context, x Session) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		x.ID, x.UserID, x.TokenHash, x.DeviceName, x.CreatedAt, x.LastSeenAt, x.ExpiresAt, x.IP, x.UserAgent)
+	return err
+}
+
+// SessionByTokenHash returns the unexpired session for a token hash.
+func (s *Store) SessionByTokenHash(ctx context.Context, tokenHash []byte, now int64) (*Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx,
+		`SELECT `+sessionCols+` FROM sessions WHERE token_hash = ? AND expires_at > ?`, tokenHash, now))
+}
+
+func (s *Store) TouchSession(ctx context.Context, id string, lastSeen, expires int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?`, lastSeen, expires, id)
+	return err
+}
+
+func (s *Store) ListSessions(ctx context.Context, userID string, now int64) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+sessionCols+` FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_seen_at DESC`, userID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		x, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *x)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSession revokes one session and reports whether it existed.
+func (s *Store) DeleteSession(ctx context.Context, userID, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id = ?`, userID, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *Store) DeleteAllSessions(ctx context.Context, userID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+	return err
+}
+
+func (s *Store) DeleteExpiredSessions(ctx context.Context, now int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
+	return err
+}
+
+// ---- items ----
+
+type Item struct {
+	ID        string
+	Rev       int64
+	Blob      []byte
+	CreatedAt int64
+	UpdatedAt int64
+	DeletedAt *int64
+	PurgedAt  *int64
+}
+
+const itemCols = `id, rev, blob, created_at, updated_at, deleted_at, purged_at`
+
+func scanItem(row scanner) (*Item, error) {
+	var it Item
+	var deleted, purged sql.NullInt64
+	err := row.Scan(&it.ID, &it.Rev, &it.Blob, &it.CreatedAt, &it.UpdatedAt, &deleted, &purged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if deleted.Valid {
+		it.DeletedAt = &deleted.Int64
+	}
+	if purged.Valid {
+		it.PurgedAt = &purged.Int64
+	}
+	return &it, nil
+}
+
+// nextRev advances the account's revision counter. Every change to any item gets a
+// new, strictly larger revision, which is what makes incremental sync possible.
+func nextRev(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
+	var rev int64
+	err := tx.QueryRowContext(ctx, `UPDATE users SET rev = rev + 1 WHERE id = ? RETURNING rev`, userID).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return rev, err
+}
+
+// CreateItem stores a new item under a client-chosen ID.
+func (s *Store) CreateItem(ctx context.Context, userID, id string, blob []byte, now int64) (*Item, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM items WHERE user_id = ? AND id = ?`, userID, id).Scan(&one)
+	if err == nil {
+		return nil, ErrExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	rev, err := nextRev(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	it := &Item{ID: id, Rev: rev, Blob: blob, CreatedAt: now, UpdatedAt: now}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO items (user_id, `+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+		userID, it.ID, it.Rev, it.Blob, it.CreatedAt, it.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return it, tx.Commit()
+}
+
+// mutate applies change to an item if the caller's baseRev is still current.
+// On a mismatch it returns the current item together with ErrConflict. change
+// reports whether it modified anything; an unmodified item keeps its revision.
+func (s *Store) mutate(ctx context.Context, userID, id string, baseRev, now int64, change func(*Item) (bool, error)) (*Item, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	it, err := scanItem(tx.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items WHERE user_id = ? AND id = ?`, userID, id))
+	if err != nil {
+		return nil, err
+	}
+	if it.PurgedAt != nil {
+		return nil, ErrNotFound
+	}
+	if it.Rev != baseRev {
+		return it, ErrConflict
+	}
+	changed, err := change(it)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return it, nil
+	}
+	if it.Rev, err = nextRev(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+	it.UpdatedAt = now
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE items SET rev = ?, blob = ?, updated_at = ?, deleted_at = ?, purged_at = ? WHERE user_id = ? AND id = ?`,
+		it.Rev, it.Blob, it.UpdatedAt, it.DeletedAt, it.PurgedAt, userID, id); err != nil {
+		return nil, err
+	}
+	return it, tx.Commit()
+}
+
+// UpdateItem replaces an item's ciphertext.
+func (s *Store) UpdateItem(ctx context.Context, userID, id string, blob []byte, baseRev, now int64) (*Item, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+		if it.DeletedAt != nil {
+			return false, ErrTrashed
+		}
+		it.Blob = blob
+		return true, nil
+	})
+}
+
+// TrashItem moves an item to the trash.
+func (s *Store) TrashItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+		if it.DeletedAt != nil {
+			return false, nil
+		}
+		it.DeletedAt = &now
+		return true, nil
+	})
+}
+
+// RestoreItem takes an item out of the trash.
+func (s *Store) RestoreItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+		if it.DeletedAt == nil {
+			return false, nil
+		}
+		it.DeletedAt = nil
+		return true, nil
+	})
+}
+
+// PurgeItem erases an item's ciphertext and leaves a tombstone so other devices learn
+// about the deletion on their next sync.
+func (s *Store) PurgeItem(ctx context.Context, userID, id string, baseRev, now int64) (*Item, error) {
+	return s.mutate(ctx, userID, id, baseRev, now, func(it *Item) (bool, error) {
+		it.Blob = nil
+		it.PurgedAt = &now
+		if it.DeletedAt == nil {
+			it.DeletedAt = &now
+		}
+		return true, nil
+	})
+}
+
+// ItemsSince returns the items changed after revision since, oldest change first,
+// and the account's latest revision.
+func (s *Store) ItemsSince(ctx context.Context, userID string, since int64) ([]Item, int64, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var latest int64
+	if err := tx.QueryRowContext(ctx, `SELECT rev FROM users WHERE id = ?`, userID).Scan(&latest); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, ErrNotFound
+		}
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE user_id = ? AND rev > ? ORDER BY rev`, userID, since)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *it)
+	}
+	return out, latest, rows.Err()
+}
+
+// PurgeTrashedBefore purges every item that has been in the trash since before cutoff
+// and returns how many it purged.
+func (s *Store) PurgeTrashedBefore(ctx context.Context, cutoff, now int64) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx,
+		`SELECT user_id, id FROM items WHERE deleted_at IS NOT NULL AND deleted_at < ? AND purged_at IS NULL`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	type key struct{ user, id string }
+	var due []key
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k.user, &k.id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		due = append(due, k)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	for _, k := range due {
+		rev, err := nextRev(ctx, tx, k.user)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE items SET rev = ?, blob = NULL, updated_at = ?, purged_at = ? WHERE user_id = ? AND id = ?`,
+			rev, now, now, k.user, k.id); err != nil {
+			return 0, err
+		}
+	}
+	return len(due), tx.Commit()
+}
+
+// ---- audit ----
+
+type AuditEvent struct {
+	UserID    string
+	Type      string
+	At        int64
+	IP        string
+	UserAgent string
+	Detail    string
+}
+
+func (s *Store) AddAudit(ctx context.Context, e AuditEvent) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events (user_id, type, at, ip, user_agent, detail) VALUES (?, ?, ?, ?, ?, ?)`,
+		e.UserID, e.Type, e.At, e.IP, e.UserAgent, e.Detail)
+	return err
+}
+
+// PruneAudit keeps only the newest keep events, so failed logins from the network
+// cannot grow the database without bound.
+func (s *Store) PruneAudit(ctx context.Context, keep int) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM audit_events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM audit_events) - ?`, keep)
+	return err
+}
+
+// ListAudit returns the most recent events for an account, newest first.
+func (s *Store) ListAudit(ctx context.Context, userID string, limit int) ([]AuditEvent, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT user_id, type, at, ip, user_agent, detail FROM audit_events WHERE user_id = ? ORDER BY id DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditEvent
+	for rows.Next() {
+		var e AuditEvent
+		if err := rows.Scan(&e.UserID, &e.Type, &e.At, &e.IP, &e.UserAgent, &e.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
