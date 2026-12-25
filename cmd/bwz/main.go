@@ -46,6 +46,7 @@ Vault
   restore    take an item out of the trash REF
   sync       fetch changes from the server
   generate   print a random password       [--length N] [--no-symbols] [--no-digits]
+                                           [--words N] for a passphrase instead
 
 REF is an item's name, its ID, or the first characters of its ID.
 
@@ -807,10 +808,17 @@ func cmdGenerate(ctx context.Context, args []string) error {
 	fs.BoolVar(&o.NoDigits, "no-digits", false, "leave out digits")
 	fs.BoolVar(&o.NoUpper, "no-upper", false, "leave out upper-case letters")
 	fs.BoolVar(&o.NoLower, "no-lower", false, "leave out lower-case letters")
+	words := fs.Int("words", 0, "generate a passphrase of this many words instead (4 to 12)")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
 	}
-	pw, err := client.GeneratePassword(o)
+	var pw string
+	var err error
+	if isSet(fs, "words") {
+		pw, err = client.GeneratePassphrase(*words)
+	} else {
+		pw, err = client.GeneratePassword(o)
+	}
 	if err != nil {
 		return err
 	}
