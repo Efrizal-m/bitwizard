@@ -181,8 +181,17 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   } catch (err) {
     await session.set({ missed: { tabId: tab.id, code: err.code } }); // the popup says why
   }
-  await chrome.action.openPopup().catch(() => {}); // it may be open already
+  await openPopup(tab);
 });
+
+/** Small windows, such as those for signing in with another account, have no toolbar. */
+async function openPopup({ id, url, windowId }) {
+  if ((await chrome.windows.get(windowId)).type === 'normal') {
+    await chrome.action.openPopup().catch(() => {}); // it may be open already
+  } else {
+    await chrome.windows.create({ type: 'popup', width: 400, height: 560, url: `popup.html?${new URLSearchParams({ tab: id, url })}` });
+  }
+}
 
 // ---- logins to save ----
 

@@ -56,7 +56,8 @@ function signInPage({ last }) {
     await settingsPage(true);
   };
 
-  cover(h('p', { class: 'lead' }, 'Sambungkan ekstensi ini ke server milikmu. Browser akan bertanya apakah ekstensi boleh menghubunginya.'),
+  cover(h('p', { class: 'lead' }, last ? 'Sesi di browser ini sudah berakhir. Masuk lagi untuk melanjutkan.'
+    : 'Sambungkan ekstensi ini ke server milikmu. Browser akan bertanya apakah ekstensi boleh menghubunginya.'),
     form({
       fields: [server.row, email.row, password.row], submit: 'Sambungkan', working: 'Menyambungkan\u2026', errors,
       async action() {

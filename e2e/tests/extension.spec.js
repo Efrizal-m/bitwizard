@@ -89,6 +89,23 @@ test('follows a login over several pages and remembers which one was meant', asy
   await expect.poll(async () => [totp(key), totp(key, -1)].includes((await typed(page)).otp)).toBe(true);
 });
 
+test('works in the small windows that some sites open for signing in', async ({ chrome, server }) => {
+  await seed(server, [shop, { ...shop, name: 'Toko kantor', username: 'kantor@example.com', password: 'kunci-toko-2' }]);
+  await connect(chrome);
+  chrome.sites = { 'forum.example': `<button onclick="open('https://toko.example/', '', 'width=480,height=600')">Masuk lewat Toko</button>`, 'toko.example': forms.login };
+  const page = await chrome.visit('forum.example');
+  const opened = page.waitForEvent('popup');
+  await page.getByRole('button').click();
+  const small = await opened;
+  await small.locator('[name=pass]').waitFor();
+  await small.bringToFront();
+  const chooser = chrome.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html?') });
+  await press('alt+l');
+  await (await chooser).getByRole('button', { name: 'Isi Toko kantor' }).click();
+  await expect.poll(() => typed(small)).toEqual({ user: 'kantor@example.com', pass: 'kunci-toko-2' });
+  await expect.poll(async () => (await chooser).isClosed()).toBe(true);
+});
+
 test('keeps a login away from other sites until the user has looked twice', async ({ chrome, server }) => {
   await seed(server, [shop]);
   await connect(chrome);

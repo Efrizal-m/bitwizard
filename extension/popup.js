@@ -339,7 +339,9 @@ chrome.storage.session.onChanged.addListener(({ unlocked }) => { if (unlocked &&
 // The device was revoked, or signed out on the settings page.
 chrome.storage.local.onChanged.addListener(({ state }) => { if (state && !state.newValue) start(); });
 
-const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+// In a window of its own, the popup is told which page it is for.
+const asked = new URLSearchParams(location.search);
+const [active] = asked.has('tab') ? [{ id: Number(asked.get('tab')), url: asked.get('url') }] : await chrome.tabs.query({ active: true, currentWindow: true });
 tab = { id: active?.id, url: active?.url ?? '' };
 start().catch((err) => {
   cover(h('p', { class: 'lead' }, say(err)), button('Coba lagi', async () => location.reload(), { class: 'solid' }));
