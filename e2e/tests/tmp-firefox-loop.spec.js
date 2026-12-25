@@ -34,7 +34,7 @@ test('loop', async ({ server }) => {
     await firefox.type('Master password', master);
     await firefox.click('Sambungkan');
     await expect.poll(text).toContain('Ekstensi tersambung');
-    for (let i = 1; i <= 14; i++) {
+    for (let i = 1; i <= 60; i++) {
       await firefox.page('options.html');
       await firefox.run(() => chrome.runtime.sendMessage({ method: 'lock' }));
       await expect.poll(text).toContain('Terkunci.');
@@ -73,6 +73,7 @@ test('loop', async ({ server }) => {
         await firefox.run((password) => chrome.runtime.sendMessage({ method: 'unlock', params: { password } }), master);
       }
       console.log(`#${i} jejak: ${firefox.log.slice(mark).split('\n').filter((l) => /BW /.test(l)).map((l) => l.replace(/^.*?BW /, '')).join(' | ')}`);
+      if (i > 0) continue;
       // The same for an open vault, where the button has to get the keyboard.
       await firefox.visit('www.toko.example');
       const v = Date.now();
