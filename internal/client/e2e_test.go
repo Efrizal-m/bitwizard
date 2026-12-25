@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -478,6 +479,22 @@ func TestServerRollbackTriggersFullResync(t *testing.T) {
 	mustSync(t, v)
 	if got := names(t, v, true); got != "Satu" || v.State.LastRev != 1 {
 		t.Fatalf("after rollback: items %q, last rev %d", got, v.State.LastRev)
+	}
+	// An item that this device added after its last sync can be lost as well.
+	if _, err := v.Add(ctx, ItemData{Name: "Dua"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", "file:"+e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM items WHERE rev = 2; UPDATE users SET rev = 1`); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, v)
+	if got := names(t, v, true); got != "Satu" || v.State.LastRev != 1 {
+		t.Fatalf("after losing the newest item: items %q, last rev %d", got, v.State.LastRev)
 	}
 }
 

@@ -217,8 +217,12 @@ func (v *Vault) Sync(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if res.LatestRev < v.State.LastRev {
-		// The server's history is behind ours, as after a restore from backup.
+	seen := v.State.LastRev
+	for _, it := range v.State.Items {
+		seen = max(seen, it.Rev) // what this device stored itself since the last sync
+	}
+	if res.LatestRev < seen {
+		// The server's history is behind ours, as after its database was put back.
 		// Its copy is the truth now, so rebuild the cache from scratch.
 		if res, err = v.fetch(ctx, 0); err != nil {
 			return 0, err
