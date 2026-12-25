@@ -23,6 +23,7 @@ export const freePort = () => new Promise((resolve) => {
 /** A real server on an empty data directory. */
 export class Server {
   env = {};
+  password = master; // what the command-line client types
 
   constructor(port) {
     this.port = port;
@@ -69,7 +70,7 @@ export class Server {
   /** Runs the command-line client against this server. */
   async cli(...args) {
     const { stdout } = await promisify(execFile)(join(bin, 'bwz'), args, {
-      env: { PATH: process.env.PATH, BWZ_HOME: join(this.home, 'cli'), BWZ_PASSWORD: master },
+      env: { PATH: process.env.PATH, BWZ_HOME: join(this.home, 'cli'), BWZ_PASSWORD: this.password },
     });
     return stdout.trim();
   }

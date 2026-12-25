@@ -51,6 +51,10 @@ func cmdHealth(ctx context.Context, args []string) error {
 	if *asJSON {
 		return printJSON(report)
 	}
+	// Only the master password knows how good it is, so this takes having typed it.
+	if reason := strength.Weakness(s.password, strength.Personals(s.v.State.Email)); reason != "" {
+		fmt.Printf("Your master password is easy to guess: %s. Change it with bwz passwd.\n\n", reasons[reason])
+	}
 
 	entries, err := s.v.Entries(false)
 	if err != nil {

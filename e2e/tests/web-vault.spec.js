@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, formerPasswords, leakService, totp, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
@@ -273,6 +274,35 @@ test('finds passwords that are weak, reused or leaked', async ({ page, server })
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await unlock(page);
   await expect(leaf.getByRole('button', { name: 'Periksa kebocoran' })).toBeVisible();
+});
+
+test('speaks up about a master password from before it was checked like this', async ({ page, server }) => {
+  // The version of milestone 4 has made this backup. It accepted the password.
+  server.password = 'jakarta 2024';
+  await server.cli('recover', join(import.meta.dirname, 'files', 'm4-backup.bitwizard'), '--server', server.url, '--setup-token-file', join(server.data, 'setup-token'));
+  await server.cli('login', '--server', server.url, '--email', email);
+  expect(await server.cli('health')).toContain('Your master password is easy to guess: made from common words or patterns.');
+
+  await signIn(page, server, server.password);
+  await openItem(page, 'Dari versi lama');
+  expect(await revealed(page)).toBe('sandi-lama');
+  await openAccount(page, 'Kesehatan password');
+  const warning = page.getByRole('heading', { name: 'Master password-mu mudah ditebak' });
+  await expect(warning).toBeVisible();
+  await page.getByRole('link', { name: 'Ganti master password' }).click();
+  const change = async (next) => {
+    await page.getByLabel('Sekarang').fill(server.password);
+    await page.getByLabel('Yang baru').fill(next);
+    await page.getByLabel('Ulangi').fill(next);
+    await page.getByRole('button', { name: 'Ganti master password' }).click();
+  };
+  await change('Bandung#2025!');
+  await expect(page.getByRole('alert')).toContainText('mudah ditebak');
+  await change(master);
+  await expect(page.getByText('Master password sudah diganti.')).toBeVisible();
+  await openAccount(page, 'Kesehatan password');
+  await expect(page.getByText('1 dari 1 password sebaiknya diganti.')).toBeVisible(); // the one in the vault
+  await expect(warning).toHaveCount(0);
 });
 
 test('only the worker can reach the service for leaked passwords, and nothing else', async ({ server, context }) => {

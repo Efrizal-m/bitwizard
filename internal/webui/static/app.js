@@ -153,7 +153,7 @@ const app = {
   async putBack(entry, password) {
     await mutate('setPassword', { id: entry.id, password });
     await showRoute();
-    app.notify('Password lama dipakai lagi. Yang tadi berlaku sekarang ada di password lama.');
+    app.notify('Password lama dipakai lagi.');
   },
 
   async forgetHistory(entry) {

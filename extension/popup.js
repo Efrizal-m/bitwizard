@@ -48,7 +48,7 @@ const app = {
     await ask('setPassword', { id, password });
     here = await ask('look', { tabId: tab.id, url: tab.url }); // the page may offer the other one now
     await itemPage(id);
-    app.notify('Password lama dipakai lagi. Yang tadi berlaku sekarang ada di password lama.');
+    app.notify('Password lama dipakai lagi.');
   },
 };
 
@@ -217,7 +217,7 @@ function offerNote() {
     return h('section', { class: 'offer' }, h('p', {}, 'Password yang kamu ketik berbeda dari yang tersimpan di ', h('strong', {}, offer.name), '.'),
       h('div', { class: 'actions' }, button('Perbarui password', async () => {
         await ask('setPassword', { tabId: tab.id, id: offer.id, password: offer.password });
-        await done(`Password ${offer.name} sudah diperbarui. Yang sebelumnya ada di password lama item itu.`);
+        await done(`Password ${offer.name} sudah diperbarui. Yang sebelumnya tetap tersimpan di item itu.`);
       }), button('Abaikan', drop, { class: 'quiet' })));
   }
   return h('section', { class: 'offer' }, h('p', {}, 'Simpan login ', h('strong', {}, offer.username || 'tanpa username'), ` untuk ${hostOf(offer.url)}?`),

@@ -21,8 +21,8 @@ const affected = (report) => new Set([...report.weak, ...report.leaked].map(({ i
 /** The state of the passwords in a few words, for the account's table of contents. */
 export async function healthState(app) {
   const report = await app.call('health');
-  const { size } = affected(report);
-  return size ? { text: `${size} perlu diganti`, bad: true } : { text: report.checked ? 'Baik' : 'Belum ada password' };
+  const count = affected(report).size + (report.master ? 1 : 0);
+  return count ? { text: `${count} perlu diganti`, bad: true } : { text: report.checked ? 'Baik' : 'Belum ada password' };
 }
 
 const nameOf = (app, id) => app.items.find((item) => item.id === id)?.name ?? '';
@@ -66,8 +66,11 @@ export async function healthPage(app) {
     const { size } = affected(report);
     verdict.textContent = !report.checked ? 'Belum ada password di vault ini.'
       : size ? `${size} dari ${report.checked} password sebaiknya diganti.`
-        : `Tidak ada masalah di ${report.checked} password-mu.`;
+        : `Tidak ada masalah di ${report.checked} password yang tersimpan.`;
     findings.replaceChildren(...[
+      report.master && h('section', { class: 'part' }, h('h2', {}, 'Master password-mu mudah ditebak'),
+        h('p', {}, `${reasons[report.master]}. Siapa pun yang berhasil menebaknya bisa membuka semua isi vault.`),
+        h('div', { class: 'actions' }, h('a', { class: 'solid', href: '#/account/password' }, 'Ganti master password'))),
       report.weak.length && h('section', { class: 'part' }, h('h2', {}, 'Mudah ditebak'),
         h('ul', { class: 'contents' }, report.weak.map(({ id, reason }) => row(id, reasons[reason])))),
       report.reused.length && h('section', { class: 'part' }, h('h2', {}, 'Dipakai di lebih dari satu situs'),
