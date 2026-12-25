@@ -62,6 +62,8 @@ Alamatnya harus `https://`, misalnya dari [Tailscale](akses-hp.md). Lewat terowo
 
 - **Masuk ke situs.** Buka halaman masuknya, tekan `Alt+L`, lalu Enter. Kalau situsnya meminta kode
   verifikasi di halaman berikutnya, tekan `Alt+L` sekali lagi.
+- **Kode verifikasi.** Simpan secret TOTP-nya di item itu lewat web vault. Kodenya lalu tampil di popup
+  dan ikut terisi. Untuk akun terpenting, aplikasi autentikator terpisah tetap lebih aman.
 - **Lebih dari satu akun.** Popup terbuka supaya kamu bisa memilih. Panah atas dan bawah untuk pindah,
   Enter untuk mengisi.
 - **Login baru.** Ketik di situsnya seperti biasa, lalu buka popup sebelum menekan tombol masuk. Popup

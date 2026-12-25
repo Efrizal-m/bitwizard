@@ -38,12 +38,17 @@
   const isText = (el) => ['text', 'email', 'tel', 'number', 'url'].includes(el.type);
   const isSearch = (el) => /\bsearch\b|\bcari\b|pencarian/.test(words(el)) || el.getAttribute('role') === 'searchbox' || el.name === 'q';
 
-  const CODE = /(^|[^a-z])(otp|totp|2fa|mfa|tfa|token)([^a-z]|$)|one.?time|(verification|security|authenticat\w*|auth|login).?code|kode.?(otp|verifikasi|keamanan|autentik\w*|masuk)|passcode|authenticator/;
+  const CODE = /totp|(^|[^a-z])(otp|2fa|mfa|tfa|token)([^a-z]|$)|one.?time|(verification|security|authenticat\w*|auth|login|mfa|2fa).?code|kode.?(otp|verifikasi|keamanan|autentik\w*|masuk)|passcode|authenticator/;
+  const JUST_CODE = /(^|[^a-z])(code|kode)([^a-z]|$)/;
+  const OTHER_CODE = /captcha|gambar|picture|image|cvv|cvc|card|kartu|voucher|promo|kupon|coupon|referral|undangan|invit|postal|zip|kode.?pos|country|negara|area/;
   function isCode(el) {
     if (has(el, 'one-time-code')) return true;
     if (!isText(el) && el.type !== 'password') return false;
     if (has(el, 'cc-csc', 'postal-code', 'username', 'email', 'current-password', 'new-password')) return false;
-    return CODE.test(words(el)) && (el.maxLength < 0 || el.maxLength <= 10) && !/cvv|cvc|card|kartu|voucher|promo/.test(words(el));
+    const text = words(el);
+    if (OTHER_CODE.test(text) || el.maxLength > 10) return false;
+    // A field that says no more than "code" has to look like one, too.
+    return CODE.test(text) || (isText(el) && JUST_CODE.test(text) && (el.inputMode === 'numeric' || (el.maxLength >= 4 && el.maxLength <= 8)));
   }
 
   const isPassword = (el) => el.type === 'password' && !isCode(el);
@@ -113,6 +118,14 @@
       if (name) {
         put(name, username);
         done.push('username');
+      }
+    }
+    if (!done.length && code && !all.some(isPassword)) {
+      // Nothing better than a field that is called "code" and tells nothing else.
+      const field = all.find((el) => isText(el) && JUST_CODE.test(words(el)) && !OTHER_CODE.test(words(el)));
+      if (field) {
+        put(field, code);
+        done.push('code');
       }
     }
     return done;

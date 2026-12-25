@@ -57,10 +57,48 @@ test('fills a code in one field, in six boxes, or next to the password', async (
   await open(page, '<form><input id="name" name="username"><input id="pass" type="password"><input id="otp" name="otp" type="password"></form>');
   expect(await run(page, 'fill', login)).toEqual(['code', 'username', 'password']);
   expect(await values(page)).toEqual({ name: login.username, pass: login.password, otp: login.code });
+  // How large sites name it.
+  for (const field of ['id="totpPin" name="Pin" type="tel" aria-label="Masukkan kode"', 'name="otc" type="tel" placeholder="Code" maxlength="16"',
+    'name="approvals_code" type="text"', 'id="mfacode" type="text"', 'inputmode="numeric" aria-label="Kode yang dikirim ke email kamu"']) {
+    await open(page, `<form><input ${field}></form>`);
+    expect(await run(page, 'fill', login), field).toEqual(['code']);
+  }
+  // Other codes are left alone, and so are the PINs that some banks use as a password.
+  await open(page, '<form><input id="a" name="promo_code"><input id="b" aria-label="Kode pos" maxlength="5"><input id="c" aria-label="Kode negara" inputmode="numeric"></form>');
+  expect(await run(page, 'fill', login)).toEqual([]);
+  await open(page, '<form><input id="user" name="user_id"><input id="pin" name="pin" type="password" maxlength="6" inputmode="numeric" aria-label="Kode PIN"></form>');
+  expect(await run(page, 'fill', login)).toEqual(['username', 'password']);
   // A login without a code leaves such a field alone.
   await open(page, '<form><input id="name" name="username"><input id="pass" type="password"><input id="otp" name="otp" type="password"></form>');
   expect(await run(page, 'fill', { ...login, code: '' })).toEqual(['username', 'password']);
   expect((await values(page)).otp).toBe('');
+});
+
+test('copes with the ways in which large sites build their login pages', async ({ page }) => {
+  const { username, password } = login;
+  const pages = [
+    // The password field of a later step is there from the start, but cannot be seen.
+    [`<input type="email" name="identifier" autocomplete="username webauthn" aria-label="Email atau nomor telepon">
+      <div style="position:absolute;opacity:0"><input type="password" name="hidden" tabindex="-1" aria-hidden="true"></div>`, { identifier: username, hidden: '' }],
+    [`<input type="email" name="loginfmt" placeholder="Email, phone, or Skype">
+      <input type="password" name="passwd" style="position:fixed;bottom:0;right:0;height:0;width:0;padding:0;border:0">`, { loginfmt: username, passwd: '' }],
+    // The name from the step before is still there, hidden or locked.
+    ['<input type="email" name="email" value="lama" style="display:none"><input type="password" name="Passwd" aria-label="Masukkan sandi Anda">', { email: 'lama', Passwd: password }],
+    ['<input name="text" value="lama" disabled autocomplete="username"><input type="password" name="password" autocomplete="current-password">', { text: 'lama', password }],
+    // Nothing but the text in front of the fields tells what they are.
+    ['<div>Sign in with account name</div><input type="text" name="a"><div>Password</div><input type="password" name="b"><input type="checkbox" name="c">', { a: username, b: password, c: 'on' }],
+    ['<table><tr><td>User ID</td><td><input name="value(user_id)" maxlength="30"></td></tr><tr><td>PIN</td><td><input type="password" name="value(pswd)" maxlength="8"></td></tr></table>',
+      { 'value(user_id)': username, 'value(pswd)': password }],
+    // A picture code after the password is for the user to read.
+    ['<input name="nik" placeholder="NIK"><input type="password" name="sandi"><input name="captcha" placeholder="Kode captcha" maxlength="5">', { nik: username, sandi: password, captcha: '' }],
+    // One form for signing in, one for the newsletter.
+    ['<input name="loginKey" placeholder="No. Handphone/Username/Email"><input type="password" name="password"></form><form><input type="email" name="newsletter">', { loginKey: username, password, newsletter: '' }],
+  ];
+  for (const [html, expected] of pages) {
+    await open(page, `<form>${html}</form>`);
+    await run(page, 'fill', login);
+    expect(await values(page), html).toEqual(expected);
+  }
 });
 
 test('never fills what the user cannot see, or what is not a login', async ({ page }) => {

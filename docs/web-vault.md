@@ -62,6 +62,9 @@ clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari brow
   punya kelemahan ini karena dipasang terpisah dari server.
 - String JavaScript tidak bisa dihapus paksa dari memori. Master password dan rahasia yang sempat
   ditampilkan bisa tertinggal di memori halaman sampai browser membersihkannya.
+- Kalau secret TOTP sebuah akun disimpan di vault, password dan kodenya berada di tempat yang sama.
+  Untuk akun terpenting, seperti email dan akun Google yang menyimpan backup, aplikasi autentikator
+  terpisah tetap lebih aman.
 - Peringatan backup yang gagal hanya tampil di dalam aplikasi. Belum ada email atau notifikasi.
 - Vault belum bisa dibuka tanpa koneksi ke server. CLI dan [ekstensi](ekstensi.md) bisa.
 
