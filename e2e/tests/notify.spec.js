@@ -146,10 +146,11 @@ test('says so when messages do not go out', async ({ page, server }) => {
   telegram.blocked = true;
   server.password = 'salah salah salah';
   for (let i = 0; i < 5; i++) await expect(server.cli('login', '--server', server.url, '--email', 'budi@example.com')).rejects.toThrow();
+  await toList(page);
+  await page.goto(`${server.url}/#/`); // where nothing but the warning asks about notifications
   await expect(async () => {
     await page.reload();
     await unlock(page);
-    await toList(page);
     await expect(page.getByText('Notifikasi gagal terkirim sejak')).toBeVisible({ timeout: 2000 });
   }).toPass();
   await page.getByText('Notifikasi gagal terkirim sejak').locator('..').getByRole('link', { name: 'Periksa' }).click();
