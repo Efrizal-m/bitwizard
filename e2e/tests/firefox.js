@@ -40,7 +40,6 @@ export class Firefox extends Web {
       'moz:firefoxOptions': { prefs: {
         'extensions.webextensions.uuids': JSON.stringify({ 'bitwizard@efrizal-m': uuid }),
         'extensions.webextOptionalPermissionPrompts': false, // the question cannot be answered from here
-        'devtools.console.stdout.content': true, // temporary
         'focusmanager.testmode': false, // the popup has to get the keyboard like for a real user
       } },
     } } });

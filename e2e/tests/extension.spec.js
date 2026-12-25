@@ -262,6 +262,9 @@ test('locks on demand, after a break and with the browser', async ({ chrome, ser
   let popup = await chrome.popup();
   await popup.getByRole('button', { name: 'Kunci', exact: true }).click();
   await expect(popup.getByLabel('Master password')).toBeFocused();
+  // Firefox ignores a wish for the keyboard until the popup is in front, and tells then.
+  await popup.evaluate(() => { document.activeElement.blur(); dispatchEvent(new Event('focus')); });
+  await expect(popup.getByLabel('Master password')).toBeFocused();
   await popup.getByLabel('Master password').fill('bukan ini');
   await popup.getByRole('button', { name: 'Buka kunci' }).click();
   await expect(popup.getByRole('alert')).toHaveText('Master password salah.');
@@ -269,6 +272,22 @@ test('locks on demand, after a break and with the browser', async ({ chrome, ser
 
   // While the popup is open, the screen gets locked.
   await inWorker(() => chrome.idle.onStateChanged.dispatch('locked'));
+  await unlock(popup);
+  await popup.close();
+
+  // The same while the settings page is still being put together.
+  const settings = await chrome.settings();
+  await settings.addInitScript(() => {
+    const { getAll } = chrome.commands;
+    chrome.commands.getAll = async () => { await new Promise((resolve) => { setTimeout(resolve, 700); }); return getAll(); };
+  });
+  await settings.reload();
+  await expect(settings.locator('main')).toHaveCount(0);
+  await inWorker(() => chrome.idle.onStateChanged.dispatch('locked'));
+  await expect(settings.getByText('Terkunci. Buka lewat ikon BitWizard.')).toBeVisible();
+  await settings.close();
+  await chrome.page.bringToFront();
+  popup = await chrome.popup();
   await unlock(popup);
   await popup.close();
 

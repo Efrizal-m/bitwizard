@@ -67,17 +67,11 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await firefox.run(() => chrome.runtime.sendMessage({ method: 'lock' }));
   await expect.poll(text).toContain('Terkunci.');
   await firefox.visit('www.toko.example');
-  let t = Date.now();
-  const lap = (what) => { console.log(`UKUR ${what}: ${Date.now() - t} ms`); t = Date.now(); };
   await press('alt+l');
-  await expect.poll(() => firefox.inPopup(() => document.activeElement.type), { timeout: 30_000, intervals: [50] }).toBe('password');
-  lap('popup terkunci terbuka');
+  await expect.poll(() => firefox.inPopup(() => document.activeElement.type)).toBe('password');
   await promisify(execFile)('xdotool', ['type', master]);
-  console.log('UKUR isi kolom', await firefox.inPopup(() => document.activeElement.value === 'kuda benar baterai staples'));
-  t = Date.now();
   await press('Return');
-  await expect.poll(async () => { const now = await popupFocus(); if (now !== 'Isi Toko') console.log('UKUR fokus', now, await firefox.inPopup(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 160))); return now; }, { timeout: 30_000, intervals: [300] }).toBe('Isi Toko');
-  lap('terbuka lagi');
+  await expect.poll(popupFocus).toBe('Isi Toko');
   await press('Return');
   await expect.poll(typed).toEqual(filled);
 
