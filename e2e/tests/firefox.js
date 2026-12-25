@@ -85,8 +85,8 @@ export class Firefox extends Web {
       return await this.ask('/execute/sync', { args: [`return (${work})()`], script: `
         const popup = document.querySelector('.webextension-popup-browser');
         if (!popup || Services.focus.focusedElement !== popup) return null;
-        return popup.browsingContext.currentWindowGlobal.getActor('MarionetteCommands')
-          .executeScript(arguments[0], [], {}).catch(String); // it may be on its way out` });
+        return popup.browsingContext.currentWindowGlobal?.getActor('MarionetteCommands')
+          .executeScript(arguments[0], [], {}).catch(String); // it may be on its way in or out` });
     } finally {
       await this.ask('/moz/context', { context: 'content' });
     }
