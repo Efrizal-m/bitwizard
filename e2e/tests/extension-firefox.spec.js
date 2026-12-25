@@ -49,6 +49,8 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await press('alt+shift+l');
   await pause(2000);
   console.log(await firefox.inside(`return JSON.stringify([Services.focus.activeWindow?.location.href, Services.focus.focusedElement?.outerHTML.slice(0, 200), [...document.querySelectorAll('.webextension-popup-browser')].map((el) => [el.currentURI?.spec, el.closest('panel')?.state])])`));
+  console.log('SNAPSHOT', await firefox.inside(`return (async () => { const el = document.querySelector('.webextension-popup-browser'); if (!el) return 'none';
+    const b = await el.browsingContext.currentWindowGlobal.drawSnapshot(null, 1, 'white'); const c = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas'); c.width = b.width; c.height = b.height; c.getContext('2d').drawImage(b, 0, 0); return c.toDataURL(); })()`).catch((err) => err.message));
   await press('Return');
   await expect.poll(typed).toEqual(filled);
 
@@ -84,4 +86,9 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await firefox.click('Salin password');
   await expect.poll(clipboard).toBe('kunci-toko-1');
   await expect.poll(clipboard, { timeout: 45_000, intervals: [1000] }).toBe(' ');
+
+  await firefox.page('options.html');
+  await firefox.click('Keluar dari browser ini');
+  await expect.poll(text).toContain('Sambungkan ekstensi ini ke server milikmu.');
+  expect(await firefox.run(async () => [Object.keys(await chrome.storage.local.get()), (await chrome.permissions.getAll()).origins])).toEqual([['offering'], []]);
 });

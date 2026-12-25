@@ -161,11 +161,11 @@
   globalThis.bitwizardPage = {
     read,
     /**
-     * Does a task, but only if this document belongs to the origin that it is meant for. A
-     * sandboxed frame has the site's address without belonging to it; self.origin tells.
+     * Does a task, but only if this document belongs to the origin that it is meant for. Its
+     * address would not do: a sandboxed upload has the address of a site that it is no part of.
      */
     run(origin, task, values) {
-      return location.origin === origin && self.origin === origin ? tasks[task](values) : null;
+      return self.origin === origin ? tasks[task](values) : null;
     },
   };
 })();

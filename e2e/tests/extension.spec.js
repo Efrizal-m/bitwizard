@@ -202,11 +202,22 @@ test('offers to save after signing in, once that is switched on', async ({ chrom
   await pause(500);
   expect(await badge()).toBe('');
 
-  // The master password is nobody's business, not even this feature's.
+  // The master password is nobody's business, not even this feature's. The script in the
+  // vault's page does not report it, and the background script would not listen.
   await signIn(chrome.page, vault);
   await pause(500);
   const kept = async () => JSON.stringify(await (await chrome.worker()).evaluate(() => chrome.storage.session.get()));
   expect(await kept()).not.toContain(master);
+  const report = (url) => settings.evaluate(async (address) => {
+    const [{ id: tabId }] = await chrome.tabs.query({ url: address });
+    await chrome.scripting.executeScript({ target: { tabId }, func: () => { chrome.runtime.sendMessage({ submitted: { username: 'x', password: 'lapor-langsung' } }).catch(() => {}); } });
+  }, url);
+  await report('https://vault.example/*');
+  await pause(500);
+  expect(await kept()).not.toContain('lapor-langsung');
+  await chrome.visit('forum.example');
+  await report('https://forum.example/*');
+  await expect.poll(kept).toContain('lapor-langsung');
 
   await settings.bringToFront();
   await offer.click();

@@ -45,9 +45,8 @@ export class Firefox extends Web {
     this.url += `/session/${sessionId}`;
     this.version = capabilities.browserVersion;
     await this.ask('/moz/addon/install', { path: pack, temporary: true });
-    // Without a window manager nobody tells the window that it is the active one, and
-    // Firefox closes popups right away in windows that are not.
-    await promisify(execFile)('xdotool', ['search', '--sync', '--onlyvisible', '--class', 'firefox', 'windowfocus']);
+    // Firefox closes popups right away in a window that is not the active one.
+    await promisify(execFile)('xdotool', ['search', '--sync', '--onlyvisible', '--class', 'firefox', 'windowactivate', '--sync']);
   }
 
   /** Runs a script in the browser's own window. */

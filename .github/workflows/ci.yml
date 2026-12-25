@@ -118,7 +118,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          sudo apt-get install -y xdotool xclip
+          sudo apt-get install -y openbox xclip xdotool
 
       - name: Tests in Chromium
         working-directory: e2e
@@ -131,7 +131,7 @@ jobs:
         working-directory: e2e
         env:
           BROWSERS: extension-firefox
-        run: xvfb-run -a -s "-screen 0 1280x900x24" npx playwright test
+        run: xvfb-run -a -s "-screen 0 1280x900x24" sh -c 'openbox & npx playwright test'
 
       - name: Keep the report of a failed run
         if: ${{ failure() }}

@@ -156,4 +156,4 @@ BROWSERS=extension xvfb-run -a -s "-screen 0 1280x900x24" npx playwright test
 Tesnya memasang paket yang sama dengan yang dibagikan, di jendela browser sungguhan dengan penekanan
 tombol sungguhan, karena browser hanya membuka akses ke halaman bila pengguna melakukan sesuatu. Karena
 itu dibutuhkan `xvfb` dan `xdotool`. `BROWSERS=extension-firefox` melakukan hal yang sama di Firefox, dengan
-`geckodriver` dan `xclip`.
+`geckodriver`, `xclip`, dan sebuah window manager seperti `openbox`.
