@@ -148,6 +148,19 @@ const app = {
     await showRoute();
   },
 
+  /** Makes a former password the current one again. That one becomes a former password. */
+  async putBack(entry, password) {
+    await mutate('setPassword', { id: entry.id, password });
+    await showRoute();
+    app.notify('Password lama dipakai lagi. Yang tadi berlaku sekarang ada di password lama.');
+  },
+
+  async forgetHistory(entry) {
+    await mutate('forgetHistory', { id: entry.id });
+    await showRoute();
+    app.notify(`Password lama ${entry.name} sudah dihapus.`);
+  },
+
   async trash(entry) {
     await mutate('trash', { id: entry.id });
     location.hash = '#/';

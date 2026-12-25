@@ -83,6 +83,9 @@ func (v *Vault) ExportPlain() (*Export, error) {
 			}
 			x.Fields = append(x.Fields, bitwardenField{Name: f.Name, Value: f.Value, Type: kind})
 		}
+		for _, old := range e.History {
+			x.PasswordHistory = append(x.PasswordHistory, bitwardenOldPassword{LastUsedDate: isoTime(old.ReplacedAt), Password: old.Password})
+		}
 		if e.Type == TypeNote {
 			x.Type, x.SecureNote = bitwardenNoteType, &bitwardenNote{}
 		} else {

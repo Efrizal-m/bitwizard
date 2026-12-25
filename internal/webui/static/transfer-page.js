@@ -45,8 +45,7 @@ export function importPage(app) {
         found.converted ? h('li', {}, `${found.converted} di antaranya kartu, identitas, atau sejenisnya. Isinya disimpan sebagai catatan dengan field.`) : '',
         found.duplicates ? h('li', {}, `${found.duplicates} dilewati karena sama persis dengan item yang sudah ada.`) : '',
         found.too_large ? h('li', {}, `Terlalu besar, jadi tidak ikut: ${list(found.too_large)}.`) : '',
-        found.passkeys ? h('li', {}, `Passkey tidak bisa dipindahkan. Passkey untuk ${list(found.passkeys)} tetap di tempat lama.`) : '',
-        found.histories ? h('li', {}, `Riwayat password lama dari ${found.histories} login tidak ikut.`) : ''),
+        found.passkeys ? h('li', {}, `Passkey tidak bisa dipindahkan. Passkey untuk ${list(found.passkeys)} tetap di tempat lama.`) : ''),
       count ? h('div', { class: 'actions' }, h('button', {
         type: 'button', class: 'solid',
         onclick: (event) => busy(event.target, 'Mengimpor\u2026', async () => {

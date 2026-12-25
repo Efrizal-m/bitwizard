@@ -46,6 +46,9 @@ Vault
   add        add an item                   --name NAME [--username U] [--uri URL]... [--tag T]...
                                            [--generate | --password-stdin] [--notes TEXT] [--note]
   edit       change an item                REF [same flags as add] [--favorite=true|false]
+  history    show an item's former         REF [--show] [--json]
+             passwords, use one again,     REF --use N
+             or forget them                REF --forget
   rm         move an item to the trash     REF [--purge]
   restore    take an item out of the trash REF
   sync       fetch changes from the server
@@ -89,7 +92,7 @@ func run(args []string) error {
 	commands := map[string]func(context.Context, []string) error{
 		"setup": cmdSetup, "login": cmdLogin, "logout": cmdLogout, "passwd": cmdPasswd,
 		"sessions": cmdSessions, "audit": cmdAudit, "status": cmdStatus, "list": cmdList,
-		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "rm": cmdRemove, "restore": cmdRestore,
+		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "history": cmdHistory, "rm": cmdRemove, "restore": cmdRestore,
 		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
 		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
 	}
@@ -267,6 +270,9 @@ func open(ctx context.Context, needServer bool) (*session, error) {
 		return nil, err
 	}
 }
+
+// masked stands in for a secret.
+const masked = "********"
 
 func when(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02 15:04") }
 
@@ -613,7 +619,7 @@ func cmdGet(ctx context.Context, args []string) error {
 		if secret == "" || *show {
 			return secret
 		}
-		return "******** (use --show or --field)"
+		return masked + " (use --show or --field)"
 	}
 	code := ""
 	if now, err := totp.Now(e.TOTP, time.Now()); err == nil {
@@ -639,6 +645,9 @@ func cmdGet(ctx context.Context, args []string) error {
 		fmt.Fprintf(w, "%s:\t%s\n", f.Name, v)
 	}
 	fmt.Fprintf(w, "Changed:\t%s\n", when(e.UpdatedAt))
+	if n := len(e.History); n > 0 {
+		fmt.Fprintf(w, "Former passwords:\t%d (see bwz history)\n", n)
+	}
 	if e.DeletedAt != nil {
 		fmt.Fprintf(w, "In trash since:\t%s\n", when(*e.DeletedAt))
 	}
@@ -801,6 +810,70 @@ func cmdEdit(ctx context.Context, args []string) error {
 		fmt.Println(updated.Password)
 	}
 	return nil
+}
+
+func cmdHistory(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	show := fs.Bool("show", false, "show the passwords instead of masking them")
+	asJSON := fs.Bool("json", false, "print the former passwords as JSON, readable")
+	use := fs.Int("use", 0, "make former password number `N` the current one again")
+	forget := fs.Bool("forget", false, "remove all former passwords of this item")
+	ref, err := parse(fs, args, true)
+	if err != nil {
+		return err
+	}
+	if isSet(fs, "use") && *forget {
+		return errors.New("--use and --forget exclude each other")
+	}
+	changes := isSet(fs, "use") || *forget
+	s, err := open(ctx, changes)
+	if err != nil {
+		return err
+	}
+	e, err := s.v.Find(ref, !changes)
+	if err != nil {
+		return err
+	}
+	if changes {
+		done := "Removed the former passwords of %s.\n"
+		if *forget {
+			_, err = s.v.ForgetHistory(ctx, e.ID)
+		} else {
+			if *use < 1 || *use > len(e.History) {
+				return fmt.Errorf("%s has %d former passwords; there is no number %d", e.Name, len(e.History), *use)
+			}
+			done = "%s has its former password again. The one it replaces is number 1 in the history now.\n"
+			old := e.History[*use-1].Password
+			_, err = s.v.Change(ctx, e.ID, func(d *client.ItemData) { d.Password = old })
+		}
+		if saveErr := s.save(); err == nil {
+			err = saveErr
+		}
+		if err == nil {
+			fmt.Printf(done, e.Name)
+		}
+		return err
+	}
+	if *asJSON {
+		return printJSON(append([]client.OldPassword{}, e.History...)) // an empty list rather than null
+	}
+	if len(e.History) == 0 {
+		fmt.Printf("%s has no former passwords.\n", e.Name)
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NUMBER\tREPLACED\tPASSWORD")
+	for i, old := range e.History {
+		password, replaced := masked, "unknown"
+		if *show {
+			password = old.Password
+		}
+		if old.ReplacedAt != 0 {
+			replaced = when(old.ReplacedAt)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\n", i+1, replaced, password)
+	}
+	return w.Flush()
 }
 
 func cmdRemove(ctx context.Context, args []string) error {

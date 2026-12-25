@@ -240,6 +240,10 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		return v.Add(ctx, a.Item)
 	case "update":
 		return v.Update(ctx, a.ID, a.Item)
+	case "setPassword":
+		return v.Change(ctx, a.ID, func(d *client.ItemData) { d.Password = a.Password })
+	case "forgetHistory":
+		return v.ForgetHistory(ctx, a.ID)
 	case "trash":
 		return nil, v.Trash(ctx, a.ID)
 	case "restore":

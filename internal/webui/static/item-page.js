@@ -1,7 +1,8 @@
 // The right page while an item is open.
 import { h, busy, confirmDialog, formatDate, formatTime } from './dom.js';
+import { formerPasswords } from './former-passwords.js';
 import { codeNow, liveCode } from './live-code.js';
-import { copyButton, mask, revealed } from './secrets.js';
+import { copyButton, hiddenSecret } from './secrets.js';
 
 const TRASH_DAYS = 30;
 
@@ -21,19 +22,8 @@ function line(label, value, ...actions) {
 }
 
 function secretLine(app, label, secret) {
-  const value = h('div', { class: 'value' }, mask());
-  let shown = false;
-  const toggle = h('button', {
-    type: 'button', class: 'quiet', 'aria-label': `Lihat ${label.toLowerCase()}`,
-    onclick() {
-      shown = !shown;
-      value.replaceChildren(shown ? revealed(secret) : mask());
-      toggle.textContent = shown ? 'Sembunyikan' : 'Lihat';
-      toggle.setAttribute('aria-label', `${toggle.textContent} ${label.toLowerCase()}`);
-    },
-  }, 'Lihat');
-  return h('div', { class: 'line' }, h('dt', {}, label),
-    h('dd', {}, value, h('div', { class: 'tools' }, toggle, copyButton(app, label, secret))));
+  const { value, buttons } = hiddenSecret(app, label, secret);
+  return h('div', { class: 'line' }, h('dt', {}, label), h('dd', {}, value, h('div', { class: 'tools' }, buttons)));
 }
 
 /** Everything that is in an item, one ruled line for each part. */
@@ -56,6 +46,7 @@ export function itemLines(app, entry) {
   if (entry.notes) lines.push(line('Catatan', h('p', { class: 'notes' }, entry.notes), copyButton(app, 'Catatan', entry.notes)));
   if (entry.tags?.length) lines.push(line('Tag', entry.tags.map((tag) => `#${tag}`).join(' ')));
   lines.push(line('Diubah', formatTime(entry.updated_at)));
+  if (entry.history?.length) lines.push(h('div', { class: 'line' }, h('dt', {}, 'Password lama'), h('dd', {}, formerPasswords(app, entry))));
   return h('dl', { class: 'lines' }, lines);
 }
 

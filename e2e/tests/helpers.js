@@ -233,10 +233,20 @@ export async function openAccount(page, part) {
   await expect(page.getByRole('link', { name: 'Kembali ke akun' })).toBeVisible();
 }
 
+const unsquared = (squares) => squares.innerText().then((text) => text.replace(/\s/g, ''));
+
 /** The revealed password as plain text. */
 export async function revealed(page) {
-  await page.getByRole('button', { name: 'Lihat password' }).click();
-  return page.locator('.squares').innerText().then((text) => text.replace(/\s/g, ''));
+  await page.getByRole('button', { name: 'Lihat password', exact: true }).click();
+  return unsquared(page.locator('.squares'));
+}
+
+/** The former passwords of the open item as plain text, the latest first. */
+export async function formerPasswords(page) {
+  const past = page.locator('.past');
+  if (!await past.evaluate((el) => el.open)) await past.locator('summary').click();
+  for (const row of await past.locator('li').all()) await row.getByRole('button', { name: 'Lihat' }).click();
+  return Promise.all((await past.locator('.squares').all()).map(unsquared));
 }
 
 /** Turns two-factor sign-in on and returns the key and the recovery codes. */

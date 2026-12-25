@@ -1,5 +1,5 @@
 import { test, expect, allow, connect, email, fillSignIn, master, pause, press, seed } from './extension.js';
-import { enableTwoFactor, openAccount, signIn, totp } from './helpers.js';
+import { enableTwoFactor, formerPasswords, openAccount, signIn, totp } from './helpers.js';
 
 const vault = { url: 'https://vault.example' };
 const shop = { name: 'Toko', sites: ['toko.example'], username: email, password: 'kunci-toko-1' };
@@ -142,7 +142,7 @@ test('keeps a login away from other sites until the user has looked twice', asyn
   expect(await server.cli('get', 'Toko')).toContain('https://toko-baru.example');
 });
 
-test('saves what was typed into a page, and changes it only after asking', async ({ chrome, server }) => {
+test('saves what was typed into a page, and brings an overwritten password back', async ({ chrome, server }) => {
   await seed(server, [shop]);
   await connect(chrome);
   chrome.sites = { 'forum.example': forms.login };
@@ -161,14 +161,22 @@ test('saves what was typed into a page, and changes it only after asking', async
   await expect(popup.getByText('Password yang kamu ketik berbeda dari yang tersimpan di forum.example.')).toBeVisible();
   await expect(popup.getByRole('button', { name: 'Isi forum.example' })).toBeFocused(); // Enter must not overwrite anything
   await popup.getByRole('button', { name: 'Perbarui password' }).click();
-  await popup.getByRole('button', { name: 'Batal' }).click();
-  await server.cli('sync');
-  expect(await server.cli('get', 'forum.example', '--field', 'password')).toBe('rahasia-1');
-  await popup.getByRole('button', { name: 'Perbarui password' }).click();
-  await popup.getByRole('button', { name: 'Ganti' }).click();
-  await expect(popup.getByRole('status')).toHaveText('Password forum.example sudah diperbarui.');
+  await expect(popup.getByRole('status')).toContainText('Password forum.example sudah diperbarui.');
+  await expect(popup.locator('.offer')).toHaveCount(0);
   await server.cli('sync');
   expect(await server.cli('get', 'forum.example', '--field', 'password')).toBe('salah-ketik');
+
+  await popup.locator('.entry').click();
+  expect(await formerPasswords(popup)).toEqual(['rahasia-1']);
+  await expect(popup.getByRole('button', { name: 'Hapus semuanya' })).toHaveCount(0); // that is for the web vault
+  await popup.getByRole('button', { name: 'Pakai lagi' }).click();
+  await expect(popup.getByRole('status')).toContainText('Password lama dipakai lagi.');
+  expect(await formerPasswords(popup)).toEqual(['salah-ketik']);
+  await server.cli('sync');
+  expect(await server.cli('get', 'forum.example', '--field', 'password')).toBe('rahasia-1');
+  // What is on the page differs from the vault again, so it is offered again.
+  await popup.getByRole('button', { name: 'Kembali' }).click();
+  await expect(popup.getByText('Password yang kamu ketik berbeda dari yang tersimpan di forum.example.')).toBeVisible();
 });
 
 test('makes a password for a new account and fills it in', async ({ chrome, server }) => {

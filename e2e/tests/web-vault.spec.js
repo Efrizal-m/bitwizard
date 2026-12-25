@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, formerPasswords, totp, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
   await visit(page, server);
@@ -153,6 +153,62 @@ test('a change made on another device is never overwritten silently', async ({ p
   await otherContext.close();
 });
 
+test('keeps former passwords until they are wanted again, or not any more', async ({ page, server }) => {
+  await createAccount(page, server);
+  await addLogin(page, { name: 'Email', password: 'sandi-1' });
+  await expect(page.locator('.past')).toHaveCount(0);
+  for (const next of ['sandi-2', 'sandi-3']) {
+    await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+    await page.getByLabel('Password', { exact: true }).fill(next);
+    await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+    await expect(page.getByRole('heading', { name: 'Email' })).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Jadikan favorit' }).click();
+  await expect(page.getByRole('button', { name: 'Hapus dari favorit' })).toBeVisible();
+  expect(await formerPasswords(page)).toEqual(['sandi-2', 'sandi-1']);
+
+  await page.locator('.past li').last().getByRole('button', { name: 'Pakai lagi' }).click();
+  await expect(page.getByText('Password lama dipakai lagi.')).toBeVisible();
+  expect(await revealed(page)).toBe('sandi-1');
+  await page.getByRole('button', { name: 'Sembunyikan password', exact: true }).click();
+  expect(await formerPasswords(page)).toEqual(['sandi-3', 'sandi-2']);
+
+  // The command line shows the same, and can do the same.
+  await server.cli('login', '--server', server.url, '--email', email);
+  expect(await server.cli('history', 'Email')).not.toContain('sandi');
+  expect(await server.cli('history', 'Email', '--show')).toMatch(/1 .* sandi-3\n2 .* sandi-2$/);
+  expect(await server.cli('history', 'Email', '--use', '2')).toContain('has its former password again');
+  expect(await server.cli('get', 'Email', '--field', 'password')).toBe('sandi-2');
+  expect(JSON.parse(await server.cli('history', 'Email', '--json')).map((old) => old.password)).toEqual(['sandi-1', 'sandi-3']);
+  await page.getByRole('button', { name: 'Hapus dari favorit' }).click(); // from an old copy, so it is refused
+  await expect(page.getByText('sudah diubah di perangkat lain')).toBeVisible();
+
+  // An item in the trash can be read, and not changed.
+  await openItem(page, 'Email');
+  await page.reload();
+  await unlock(page);
+  await page.getByRole('button', { name: 'Buang ke sampah' }).click();
+  await toList(page);
+  await page.getByRole('button', { name: 'Sampah' }).click();
+  await page.getByRole('link', { name: 'Email' }).click();
+  expect(await formerPasswords(page)).toEqual(['sandi-1', 'sandi-3']);
+  await expect(page.locator('.past').getByRole('button', { name: 'Pakai lagi' })).toHaveCount(0);
+  await expect(page.locator('.past').getByRole('button', { name: 'Hapus' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Pulihkan' }).click();
+
+  await page.locator('.past summary').click();
+  await page.getByRole('button', { name: 'Hapus semuanya' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click();
+  await expect(page.locator('.past li')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Hapus semuanya' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Hapus password lama' }).click();
+  await expect(page.getByText('Password lama Email sudah dihapus.')).toBeVisible();
+  await expect(page.locator('.past')).toHaveCount(0);
+  expect(await revealed(page)).toBe('sandi-2');
+  await server.cli('sync');
+  expect(await server.cli('history', 'Email')).toBe('Email has no former passwords.');
+});
+
 test('locks itself after fifteen idle minutes', async ({ page, server }) => {
   await page.clock.install();
   await createAccount(page, server);
@@ -216,6 +272,11 @@ test('nothing readable leaves the browser or reaches the server', async ({ page,
   await addLogin(page, canary);
   await page.getByRole('button', { name: 'Jadikan favorit' }).click();
   await expect(page.getByRole('button', { name: 'Hapus dari favorit' })).toBeVisible();
+  await page.getByRole('link', { name: 'Ubah', exact: true }).click();
+  const second = 'canary-sandi-88'; // the first one is a former password now
+  await page.getByLabel('Password', { exact: true }).fill(second);
+  await page.getByRole('button', { name: 'Simpan perubahan' }).click();
+  await expect(page.locator('.past')).toBeVisible();
   await page.getByRole('button', { name: 'Kunci', exact: true }).click();
   await unlock(page);
   await expect(page.getByRole('heading', { name: canary.name })).toBeVisible();
@@ -234,7 +295,7 @@ test('nothing readable leaves the browser or reaches the server', async ({ page,
   expect(traffic).toContain(email); // proves that both places were really searched
   expect(stored).toContain(email);
   expect(stored).toContain('"format":"bitwizard-backup"');
-  for (const secret of [master, encodeURIComponent(master), imported, ...Object.values(canary)]) {
+  for (const secret of [master, encodeURIComponent(master), second, imported, ...Object.values(canary)]) {
     expect(traffic).not.toContain(secret);
     expect(stored).not.toContain(secret);
   }
