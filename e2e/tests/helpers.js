@@ -1,4 +1,4 @@
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -131,8 +131,23 @@ export function watch(page, server) {
 
 export { expect };
 
+async function open(page, server) {
+  const t0 = Date.now(); const at = () => ((Date.now() - t0) / 1000).toFixed(2); const running = new Map(); const log = [];
+  page.on('request', (r) => { running.set(r, at()); log.push(`${at()} > ${r.url().replace(server.url, '')}`); });
+  page.on('requestfinished', (r) => { running.delete(r); log.push(`${at()} < ${r.url().replace(server.url, '')}`); });
+  page.on('requestfailed', (r) => { running.delete(r); log.push(`${at()} X ${r.url().replace(server.url, '')} ${r.failure()?.errorText}`); });
+  page.on('domcontentloaded', () => log.push(`${at()} DOMContentLoaded`)); page.on('load', () => log.push(`${at()} load`));
+  try { await page.goto(server.url, { timeout: 12_000 }); } catch (err) {
+    console.log('HANG', err.message.split('\n')[0]); console.log(log.join('\n')); console.log('unfinished:', [...running.keys()].map((r) => r.url()));
+    const state = await Promise.race([page.evaluate(() => ({ url: location.href, ready: document.readyState, body: document.body?.innerText.slice(0, 80), res: performance.getEntriesByType('resource').map((e) => `${e.name.split('/').pop()} ${e.startTime | 0}-${e.responseEnd | 0}`) })).catch((e) => e.message), new Promise((r) => setTimeout(() => r('evaluate hangs too'), 5000))]);
+    console.log('page:', JSON.stringify(state)); console.log(execFileSync('sh', ['-c', `ss -tnp | grep ':${server.port} ' | head -30`]).toString()); console.log('server log:', server.log.slice(-600));
+    console.log('fetch from node:', await fetch(server.url, { signal: AbortSignal.timeout(3000) }).then((r) => r.status, (e) => e.message));
+    throw err;
+  }
+}
+
 export async function createAccount(page, server) {
-  await page.goto(server.url);
+  await open(page, server);
   await page.getByLabel('Token setup').fill(server.token);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(master);
@@ -142,7 +157,7 @@ export async function createAccount(page, server) {
 }
 
 export async function signIn(page, server, password = master) {
-  await page.goto(server.url);
+  await open(page, server);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(password);
   await page.getByRole('button', { name: 'Masuk' }).click();
