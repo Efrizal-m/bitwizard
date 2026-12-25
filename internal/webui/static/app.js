@@ -167,7 +167,7 @@ const app = {
 
   /** Tells how many recovery codes are left after one was used to sign in. */
   async warnAboutRecoveryCodes(code) {
-    if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) return; // a code from the authenticator app
+    if (/^[\d\s]+$/.test(code)) return; // from the authenticator app, or made with a passkey
     const { recovery_codes_left: left } = await app.call('twoFactor');
     app.notify(`Kode pemulihan itu sekarang tidak berlaku lagi. Tersisa ${left}.`);
   },

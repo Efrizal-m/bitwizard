@@ -35,39 +35,39 @@ func TestTwoFactorEndToEnd(t *testing.T) {
 		t.Errorf("url = %s", url)
 	}
 	code := func() string { return totp.Code(secret, totp.Step(e.clock.Now())) }
-	if _, err := v.EnableTwoFactor(ctx, "bukan ini passwordnya", secret, code()); !errors.Is(err, ErrWrongPassword) {
+	if _, err := v.EnableTwoFactor(ctx, "bukan ini passwordnya", secret, code(), noFactor); !errors.Is(err, ErrWrongPassword) {
 		t.Fatalf("wrong password: %v", err)
 	}
-	codes, err := v.EnableTwoFactor(ctx, testPassword, secret, code())
+	codes, err := v.EnableTwoFactor(ctx, testPassword, secret, code(), noFactor)
 	if err != nil || len(codes) == 0 {
 		t.Fatalf("enable: %v, %v", codes, err)
 	}
 
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "phone"); !IsCode(err, api.CodeTOTPRequired) {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, "phone"); !IsCode(err, api.CodeTOTPRequired) {
 		t.Fatalf("login without a code: %v", err)
 	}
 	e.clock.Advance(time.Minute)
-	phone, err := Login(ctx, e.api(), testEmail, testPassword, code()+"\n", "phone")
+	phone, err := Login(ctx, e.api(), testEmail, testPassword, typed(code()+"\n"), "phone")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustSync(t, phone)
 	mustSync(t, v) // sessions from before stay signed in
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, codes[0], "tablet"); err != nil {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, typed(codes[0]), "tablet"); err != nil {
 		t.Fatalf("login with a recovery code: %v", err)
 	}
 	if s, err := v.API.TwoFactor(ctx); err != nil || !s.Enabled || s.RecoveryCodesLeft != len(codes)-1 {
 		t.Errorf("status = %+v, %v", s, err)
 	}
 	e.clock.Advance(time.Minute)
-	fresh, err := v.NewRecoveryCodes(ctx, testPassword, code())
+	fresh, err := v.NewRecoveryCodes(ctx, testPassword, typed(code()))
 	if err != nil || fresh[0] == codes[0] {
 		t.Fatalf("new recovery codes: %v, %v", fresh, err)
 	}
-	if err := v.DisableTwoFactor(ctx, testPassword, fresh[0]); err != nil {
+	if err := v.DisableTwoFactor(ctx, testPassword, typed(fresh[0])); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "phone"); err != nil {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, "phone"); err != nil {
 		t.Errorf("login after switching two-factor off: %v", err)
 	}
 }
@@ -183,7 +183,7 @@ func TestRecoverAVaultOnANewServer(t *testing.T) {
 	v.Trash(ctx, lama.ID)
 	v.Purge(ctx, hapus.ID)
 	secret, _ := v.NewTwoFactorSecret()
-	if _, err := v.EnableTwoFactor(ctx, testPassword, secret, totp.Code(secret, totp.Step(old.clock.Now()))); err != nil {
+	if _, err := v.EnableTwoFactor(ctx, testPassword, secret, totp.Code(secret, totp.Step(old.clock.Now())), noFactor); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" || s.LastAt == 0 {
@@ -214,10 +214,10 @@ func TestRecoverAVaultOnANewServer(t *testing.T) {
 	if err := Recover(ctx, next.api(), b, next.token, true); !IsCode(err, api.CodeInitialized) {
 		t.Fatalf("recover twice: %v", err)
 	}
-	if _, err := Login(ctx, next.api(), testEmail, testPassword, "", "laptop"); !IsCode(err, api.CodeTOTPRequired) {
+	if _, err := Login(ctx, next.api(), testEmail, testPassword, noFactor, "laptop"); !IsCode(err, api.CodeTOTPRequired) {
 		t.Fatalf("two-factor sign-in did not survive: %v", err)
 	}
-	w, err := Login(ctx, next.api(), testEmail, testPassword, totp.Code(secret, totp.Step(next.clock.Now())), "laptop")
+	w, err := Login(ctx, next.api(), testEmail, testPassword, typed(totp.Code(secret, totp.Step(next.clock.Now()))), "laptop")
 	if err != nil {
 		t.Fatal(err)
 	}

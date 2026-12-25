@@ -15,19 +15,25 @@ import (
 func (r *Runner) export(ctx context.Context, snap *store.Snapshot, conn *api.DriveConnection, now time.Time) (*api.Snapshot, error) {
 	u := snap.User
 	out := &api.Snapshot{
-		Version: api.SnapshotVersion, ServerVersion: r.Version, CreatedAt: now.UnixMilli(), Drive: conn,
+		ServerVersion: r.Version, CreatedAt: now.UnixMilli(), Drive: conn,
 		Account: api.SnapshotAccount{
 			UserID: u.ID, Email: u.Email, KDF: u.KDF, AuthHash: u.AuthHash, WrappedVaultKey: u.WrappedVaultKey,
 			Rev: u.Rev, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 		},
 		Items: make([]api.Item, 0, len(snap.Items)),
 	}
-	if u.TOTPSecret != nil {
-		secret, err := r.Ring.Open(keyring.TOTP(u.ID), u.TOTPSecret)
-		if err != nil {
-			return nil, err
+	if u.TOTPSecret != nil || len(snap.Passkeys) > 0 {
+		tf := &api.SnapshotTwoFactor{LastStep: u.TOTPLastStep, RecoveryCodes: []api.SnapshotRecoveryCode{}}
+		if u.TOTPSecret != nil {
+			secret, err := r.Ring.Open(keyring.TOTP(u.ID), u.TOTPSecret)
+			if err != nil {
+				return nil, err
+			}
+			tf.Secret = secret
 		}
-		tf := &api.SnapshotTwoFactor{Secret: secret, LastStep: u.TOTPLastStep, RecoveryCodes: []api.SnapshotRecoveryCode{}}
+		for _, p := range snap.Passkeys {
+			tf.Passkeys = append(tf.Passkeys, api.SnapshotPasskey(p))
+		}
 		for _, c := range snap.RecoveryCodes {
 			tf.RecoveryCodes = append(tf.RecoveryCodes, api.SnapshotRecoveryCode{Hash: c.Hash, UsedAt: c.UsedAt})
 		}
@@ -44,6 +50,7 @@ func (r *Runner) export(ctx context.Context, snap *store.Snapshot, conn *api.Dri
 	for _, a := range snap.Attachments {
 		out.Attachments = append(out.Attachments, api.SnapshotAttachment(a))
 	}
+	out.Finish()
 	var err error
 	out.Notify, err = notify.Load(ctx, r.Store, r.Ring)
 	return out, err
@@ -59,11 +66,16 @@ func (r *Runner) Recover(ctx context.Context, in *api.Snapshot, blob func(store.
 		Rev: a.Rev, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}}
 	if tf := a.TwoFactor; tf != nil {
-		sealed, err := r.Ring.Seal(keyring.TOTP(a.UserID), tf.Secret)
-		if err != nil {
-			return err
+		if len(tf.Secret) > 0 {
+			sealed, err := r.Ring.Seal(keyring.TOTP(a.UserID), tf.Secret)
+			if err != nil {
+				return err
+			}
+			snap.User.TOTPSecret, snap.User.TOTPLastStep = sealed, tf.LastStep
 		}
-		snap.User.TOTPSecret, snap.User.TOTPLastStep = sealed, tf.LastStep
+		for _, p := range tf.Passkeys {
+			snap.Passkeys = append(snap.Passkeys, store.Passkey(p))
+		}
 		for _, c := range tf.RecoveryCodes {
 			snap.RecoveryCodes = append(snap.RecoveryCodes, store.RecoveryCode{Hash: c.Hash, UsedAt: c.UsedAt})
 		}

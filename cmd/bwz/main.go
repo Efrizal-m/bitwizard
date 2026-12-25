@@ -332,7 +332,7 @@ func cmdLogin(ctx context.Context, args []string) error {
 	server := fs.String("server", "", "server URL")
 	email := fs.String("email", "", "account email")
 	device := fs.String("device", host, "name shown for this device in the session list")
-	code := fs.String("code", "", "two-factor code or recovery code, if the account needs one")
+	code := fs.String("code", "", "two-factor code, recovery code, or sign-in code from the web vault, if the account needs one")
 	insecure := fs.Bool("insecure", false, "allow plain http to a non-loopback server")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
@@ -352,13 +352,13 @@ func cmdLogin(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	v, err := client.Login(ctx, a, *email, pw, *code, *device)
-	if client.IsCode(err, api.CodeTOTPRequired) {
-		typed, codeErr := readCode("", "Two-factor code, or a recovery code: ")
+	v, err := client.Login(ctx, a, *email, pw, api.SecondFactor{Code: *code}, *device)
+	if ae := (*client.APIError)(nil); errors.As(err, &ae) && ae.Code == api.CodeTOTPRequired {
+		typed, codeErr := readCode("", codePrompt(ae.Factors == nil || ae.Factors.App))
 		if codeErr != nil {
 			return codeErr
 		}
-		v, err = client.Login(ctx, a, *email, pw, typed, *device)
+		v, err = client.Login(ctx, a, *email, pw, api.SecondFactor{Code: typed}, *device)
 	}
 	if err != nil {
 		return err

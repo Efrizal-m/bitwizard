@@ -48,7 +48,7 @@ test('two-factor sign-in, from the QR code to switching it off', async ({ page, 
   await page.getByLabel('Master password').fill(master);
   await page.getByLabel('Kode verifikasi').fill(codes[1]);
   await page.getByRole('button', { name: 'Buat kode baru' }).click();
-  await expect(page.getByRole('heading', { name: 'Kode pemulihan' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Kode pemulihan', exact: true })).toBeVisible();
   const fresh = await page.locator('.codes li').allInnerTexts();
   await page.getByRole('button', { name: 'Sudah saya catat' }).click();
 

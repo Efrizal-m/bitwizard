@@ -85,8 +85,8 @@ var migrations = [][]string{{
 		detail     TEXT NOT NULL
 	) STRICT`,
 }, {
-	// Both are encrypted with the server's key. A NULL totp_secret means that two-factor
-	// sign-in is off; a NULL backup_key that no client has supplied one yet.
+	// Both are encrypted with the server's key. A NULL totp_secret means that there is no
+	// authenticator app; a NULL backup_key that no client has supplied one yet.
 	`ALTER TABLE users ADD COLUMN totp_secret BLOB`,
 	`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN backup_key BLOB`,
@@ -107,6 +107,20 @@ var migrations = [][]string{{
 		PRIMARY KEY (user_id, id)
 	) STRICT`,
 	`CREATE INDEX attachments_by_item ON attachments (user_id, item_id)`,
+}, {
+	`CREATE TABLE passkeys (
+		user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		id            TEXT NOT NULL,
+		credential_id BLOB NOT NULL UNIQUE,
+		public_key    BLOB NOT NULL,
+		origin        TEXT NOT NULL,
+		transports    TEXT NOT NULL,
+		name          TEXT NOT NULL,
+		sign_count    INTEGER NOT NULL,
+		created_at    INTEGER NOT NULL,
+		used_at       INTEGER,
+		PRIMARY KEY (user_id, id)
+	) STRICT`,
 }}
 
 // Store is safe for concurrent use. It serialises all access through one connection,
@@ -241,7 +255,7 @@ type User struct {
 	Rev             int64
 	CreatedAt       int64
 	UpdatedAt       int64
-	// TOTPSecret is the encrypted two-factor secret, nil while two-factor sign-in is off.
+	// TOTPSecret is the encrypted secret of the authenticator app, nil if there is none.
 	TOTPSecret []byte
 	// TOTPLastStep is the time step of the last accepted code. No code is accepted twice.
 	TOTPLastStep int64
@@ -356,37 +370,99 @@ func (s *Store) updateUser(ctx context.Context, query string, args ...any) error
 
 // ---- two-factor sign-in ----
 
-// EnableTOTP turns two-factor sign-in on. step is the time step of the code that proved
-// the authenticator app works, and codeHashes belong to a fresh set of recovery codes.
-func (s *Store) EnableTOTP(ctx context.Context, userID string, sealed []byte, step int64, codeHashes [][]byte, now int64) error {
-	return s.changeTOTP(ctx, userID, codeHashes,
-		`UPDATE users SET totp_secret = ?, totp_last_step = ?, updated_at = ? WHERE id = ?`, sealed, step, now, userID)
+// The second factor is an authenticator app, a passkey, or any of several. The recovery codes
+// stand in for all of them: they come with the first one, and go with the last.
+
+// EnableTOTP stores the secret of an authenticator app. step is the time step of the code that
+// proved the app works. codeHashes belong to a fresh set of recovery codes. They are only taken
+// if the app is the first factor, which EnableTOTP reports.
+func (s *Store) EnableTOTP(ctx context.Context, userID string, sealed []byte, step int64, codeHashes [][]byte, now int64) (first bool, err error) {
+	before, _, err := s.changeFactors(ctx, userID, codeHashes, now, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret = ?, totp_last_step = ? WHERE id = ?`, sealed, step, userID)
+		return err
+	})
+	return err == nil && before == 0, err
 }
 
-// DisableTOTP turns two-factor sign-in off and discards the recovery codes.
-func (s *Store) DisableTOTP(ctx context.Context, userID string, now int64) error {
-	return s.changeTOTP(ctx, userID, nil,
-		`UPDATE users SET totp_secret = NULL, totp_last_step = 0, updated_at = ? WHERE id = ?`, now, userID)
+// RemoveTOTP forgets the authenticator app, and reports whether another factor is left.
+func (s *Store) RemoveTOTP(ctx context.Context, userID string, now int64) (left bool, err error) {
+	_, after, err := s.changeFactors(ctx, userID, nil, now, func(tx *sql.Tx) error { return removeTOTP(ctx, tx, userID) })
+	return after > 0, err
+}
+
+func removeTOTP(ctx context.Context, tx *sql.Tx, userID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret = NULL, totp_last_step = 0 WHERE id = ?`, userID)
+	return err
+}
+
+// DisableTwoFactor forgets every factor, and the recovery codes with them.
+func (s *Store) DisableTwoFactor(ctx context.Context, userID string, now int64) error {
+	_, _, err := s.changeFactors(ctx, userID, nil, now, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		return removeTOTP(ctx, tx, userID)
+	})
+	return err
+}
+
+// changeFactors applies a change to the factors, and returns how many there were and are.
+func (s *Store) changeFactors(ctx context.Context, userID string, codeHashes [][]byte, now int64, change func(*sql.Tx) error) (before, after int, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	if before, err = countFactors(ctx, tx, userID); err != nil {
+		return 0, 0, err
+	}
+	if err := change(tx); err != nil {
+		return 0, 0, err
+	}
+	if after, err = countFactors(ctx, tx, userID); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, now, userID); err != nil {
+		return 0, 0, err
+	}
+	if before == 0 || after == 0 {
+		if err := setRecoveryCodes(ctx, tx, userID, codeHashes); err != nil {
+			return 0, 0, err
+		}
+	}
+	return before, after, tx.Commit()
+}
+
+func countFactors(ctx context.Context, tx *sql.Tx, userID string) (n int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT (totp_secret IS NOT NULL) + (SELECT COUNT(*) FROM passkeys WHERE user_id = users.id)
+		FROM users WHERE id = ?`, userID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return n, err
 }
 
 // ReplaceRecoveryCodes swaps all recovery codes for a new set.
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, codeHashes [][]byte, now int64) error {
-	return s.changeTOTP(ctx, userID, codeHashes, `UPDATE users SET updated_at = ? WHERE id = ?`, now, userID)
-}
-
-func (s *Store) changeTOTP(ctx context.Context, userID string, codeHashes [][]byte, update string, args ...any) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, update, args...)
+	res, err := tx.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, now, userID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if err := setRecoveryCodes(ctx, tx, userID, codeHashes); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func setRecoveryCodes(ctx context.Context, tx *sql.Tx, userID string, codeHashes [][]byte) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
@@ -395,7 +471,7 @@ func (s *Store) changeTOTP(ctx context.Context, userID string, codeHashes [][]by
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // UseTOTPStep records that a code for this time step was used. It reports false if a code

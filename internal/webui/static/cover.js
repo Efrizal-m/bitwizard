@@ -1,6 +1,8 @@
 // The closed book: what is shown while there is no unlocked vault on this page.
-import { h, field, formatTime } from './dom.js';
+import { h, busy, field, formatTime } from './dom.js';
 import { codeField, fileField, form, insistSame, passwordField, textField } from './forms.js';
+import { WRONG_CODE } from './messages.js';
+import { passkeysWork, usePasskey } from './passkeys.js';
 
 const icon = new URL('./icon.svg', import.meta.url).href;
 
@@ -108,39 +110,71 @@ export function recoverScreen(app) {
 export function loginScreen(app, message) {
   const email = field('Email', { type: 'email', required: true, value: app.email });
   const password = passwordField('Master password');
-  const login = async (code) => {
-    await app.vault.call('login', { email: email.input.value, password: password.input.value, code, device: app.device });
+  const login = async (second = {}) => {
+    await app.vault.call('login', { email: email.input.value, password: password.input.value, ...second, device: app.device });
     await app.open();
-    if (code) await app.warnAboutRecoveryCodes(code);
+    if (second.code) await app.warnAboutRecoveryCodes(second.code);
+  };
+  /** Goes as far as the master password alone gets, which may be to the second step. */
+  const begin = async () => {
+    try {
+      await login();
+    } catch (err) {
+      if (err.code !== 'totp_required') throw err;
+      const step = { login, begin, factors: err.factors ?? { app: true } };
+      if (hasPasskeyHere(step.factors)) passkeyScreen(app, step);
+      else codeScreen(app, step);
+    }
   };
   cover(app, [
     message && h('p', { class: 'lead' }, message),
     form({
       fields: [email.row, password.row], submit: 'Masuk', working: 'Memeriksa\u2026',
-      errors: { unauthorized: 'Email atau master password salah.' },
-      async action() {
-        try {
-          await login();
-        } catch (err) {
-          if (err.code !== 'totp_required') throw err;
-          codeScreen(app, login);
-        }
-      },
+      errors: { unauthorized: 'Email atau master password salah.' }, action: begin,
     }),
     copyHere(app),
   ]);
   if (app.email) password.input.focus();
 }
 
-/** The second step of signing in. */
-function codeScreen(app, login) {
-  const code = codeField('Kode verifikasi', { hint: 'Enam angka dari aplikasi autentikator, atau salah satu kode pemulihan.' });
+const REQUEST_LASTS = 4 * 60_000; // a little less than the server allows
+const hasPasskeyHere = ({ request }) => Boolean(request) && passkeysWork();
+const cancel = (app) => h('button', { type: 'button', class: 'plain', onclick: () => loginScreen(app) }, 'Batal');
+
+/** The second step of signing in, with a passkey. */
+function passkeyScreen(app, step) {
+  const until = Date.now() + REQUEST_LASTS;
+  let answered = false;
+  const body = form({
+    fields: [h('p', { class: 'lead' }, 'Satu langkah lagi: konfirmasi dengan passkey-mu.')],
+    submit: 'Pakai passkey', working: 'Menunggu passkey\u2026',
+    async action() {
+      if (answered || Date.now() > until) {
+        await step.begin(); // comes back here with a request that is still good
+        return;
+      }
+      const passkey = await usePasskey(step.factors.request);
+      answered = true;
+      await step.login({ passkey });
+    },
+    extra: [h('button', { type: 'button', class: 'plain', onclick: () => codeScreen(app, step) }, 'Pakai kode'), cancel(app)],
+  });
+  cover(app, body);
+  body.requestSubmit(); // browsers show their question right away; the button is for another try
+}
+
+/** The second step with a code. */
+function codeScreen(app, { login, begin, factors }) {
+  const code = codeField('Kode verifikasi', { hint: factors.app ? 'Enam angka dari aplikasi autentikator, atau salah satu kode pemulihan.'
+    : 'Dari perangkat yang sudah masuk: Akun, Verifikasi dua langkah, Buat kode. Salah satu kode pemulihan juga bisa.' });
   code.input.removeAttribute('inputmode'); // recovery codes have letters
-  cover(app, form({
-    fields: [code.row], submit: 'Lanjutkan', working: 'Memeriksa\u2026',
-    action: () => login(code.input.value),
-    extra: h('button', { type: 'button', class: 'plain', onclick: () => loginScreen(app) }, 'Batal'),
-  }));
+  cover(app, [
+    factors.passkeys && !hasPasskeyHere(factors) && h('p', { class: 'lead' }, 'Passkey-mu dibuat untuk alamat lain, jadi tidak bisa dipakai di sini.'),
+    form({
+      fields: [code.row], submit: 'Lanjutkan', working: 'Memeriksa\u2026', errors: factors.app ? {} : { totp_invalid: WRONG_CODE },
+      action: () => login({ code: code.input.value }),
+      extra: [hasPasskeyHere(factors) && h('button', { type: 'button', class: 'plain', onclick: (event) => busy(event.target, null, begin, app.report) }, 'Pakai passkey'), cancel(app)],
+    })]);
 }
 
 /** Returns a function that tells the user something below the name of the account. */

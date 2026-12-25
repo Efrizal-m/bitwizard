@@ -2,10 +2,11 @@
 import { scriptURL } from './scripts.js';
 
 export class VaultError extends Error {
-  constructor({ code, message, retry_after: retryAfter }) {
+  constructor({ code, message, retry_after: retryAfter, factors }) {
     super(message);
     this.code = code;
     this.retryAfter = retryAfter ?? 0;
+    this.factors = factors; // what the account wants besides the master password
   }
 }
 

@@ -94,6 +94,8 @@ type Server struct {
 	database    string // see api.SyncResponse
 	dummyHash   []byte // compared against when the account does not exist
 	limiter     *limiter
+	asked       *requests
+	code        *signInCode
 }
 
 // New prepares a server on top of an open store.
@@ -113,6 +115,8 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		s.now = time.Now
 	}
 	s.limiter = newLimiter(s.now)
+	s.asked = &requests{now: s.now, open: map[string]request{}}
+	s.code = &signInCode{now: s.now}
 	secret, err := s.st.GetMeta(ctx, metaServerSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		secret = randomBytes(32)
@@ -170,6 +174,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+api.Prefix+"/two-factor", s.auth(s.handleTwoFactorStatus))
 	mux.HandleFunc("POST "+api.Prefix+"/two-factor", s.auth(s.handleEnableTwoFactor))
 	mux.HandleFunc("POST "+api.Prefix+"/two-factor/disable", s.auth(s.handleDisableTwoFactor))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/app/remove", s.auth(s.handleRemoveApp))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/passkeys", s.auth(s.handleAddPasskey))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/passkeys/new", s.auth(s.handleNewPasskey))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/passkeys/ask", s.auth(s.handleAskPasskey))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/passkeys/remove", s.auth(s.handleRemovePasskey))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/sign-in-code", s.auth(s.handleSignInCode))
 	mux.HandleFunc("POST "+api.Prefix+"/two-factor/recovery-codes", s.auth(s.handleNewRecoveryCodes))
 	mux.HandleFunc("GET "+api.Prefix+"/backup", s.auth(s.handleBackupStatus))
 	mux.HandleFunc("POST "+api.Prefix+"/backup", s.auth(s.handleBackupNow))
@@ -529,23 +539,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "invalid email or master password")
 		return
 	}
-	if user.TOTPSecret != nil {
-		if req.Code == "" {
+	f, ok := s.factorsOf(w, r, user)
+	if !ok {
+		return
+	}
+	if f.any() {
+		if req.Code == "" && req.Passkey == nil {
 			s.notify.PasswordAccepted(context.WithoutCancel(ctx), s.event(r, userID, "", ""))
-			fail(w, http.StatusUnauthorized, api.CodeTOTPRequired, "this account also needs a two-factor code")
+			out := api.Error{Code: api.CodeTOTPRequired, Message: "this account also needs a second factor",
+				Factors: &api.Factors{App: f.app, Passkeys: len(f.passkeys) > 0}}
+			if req.Web {
+				out.Factors.Request = s.askPasskey(r, f.passkeys, toSignIn(userID))
+			}
+			writeJSON(w, http.StatusUnauthorized, out)
 			return
 		}
-		ok, err := s.checkCode(ctx, r, user, req.Code)
+		problem, err := s.checkFactor(r, user, f, req.SecondFactor, toSignIn(userID))
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		if !ok {
-			s.limiter.fail(ipKey)
-			s.limiter.fail(acctKey)
+		if problem != "" {
 			s.notify.PasswordAccepted(context.WithoutCancel(ctx), s.event(r, userID, "", ""))
-			s.audit(r, userID, "two_factor_failed", "")
-			fail(w, http.StatusUnauthorized, api.CodeTOTPInvalid, "wrong code, or one that was used before")
+			s.refuseFactor(w, r, userID, problem, ipKey, acctKey)
 			return
 		}
 	}

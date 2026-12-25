@@ -31,6 +31,13 @@ const texts = {
   totp_invalid: 'Kode salah atau sudah pernah dipakai. Tunggu sampai aplikasi menampilkan kode berikutnya, dan pastikan jam HP-mu diatur otomatis.',
   totp_secret: 'Secret ini tidak bisa dipakai untuk membuat kode. Salin lagi dari situsnya.',
   totp_state: 'Verifikasi dua langkah sudah diubah dari perangkat lain. Muat ulang halaman ini.',
+  passkey_address: 'Passkey butuh HTTPS dan alamat yang punya nama, misalnya alamat Tailscale-mu. Di alamat ini belum bisa.',
+  passkey_expired: 'Waktunya habis. Coba lagi.',
+  passkey_invalid: 'Server menolak passkey ini. Pakai passkey lain, atau kode.',
+  passkey_limit: 'Sudah ada 8 passkey. Hapus dulu yang tidak dipakai lagi.',
+  passkey_not_used: 'Passkey belum dipakai. Coba lagi, atau pakai kode.',
+  passkey_not_made: 'Passkey belum dibuat. Tekan tombolnya untuk mencoba lagi.',
+  passkey_twice: 'Perangkat atau pengelola password ini sudah punya passkey untuk BitWizard.',
 
   leak_service: 'haveibeenpwned.com tidak bisa dihubungi. Periksa koneksi internet, lalu coba lagi.',
 
@@ -67,11 +74,15 @@ const texts = {
   mail_address: 'Server email menolak alamat tujuannya.',
 };
 
+/** For totp_invalid where there is no authenticator app. */
+export const WRONG_CODE = 'Kode salah, sudah pernah dipakai, atau sudah lewat waktunya.';
+
 /** explain(err) or explain(err, { code: 'text for this situation' }) */
 export function explain(err, overrides = {}) {
   if (err.code === 'rate_limited') {
     return `Terlalu banyak percobaan yang gagal. Coba lagi dalam ${wait(err.retryAfter)}.`;
   }
   if (err.code === 'notify_refused') return `Layanan itu menolak pesannya. Jawabannya: ${err.message}`;
+  if (err.code === 'passkey_failed') return `Browser gagal memakai passkey. Katanya: ${err.message}`;
   return overrides[err.code] ?? texts[err.code] ?? `Terjadi kesalahan: ${err.message}`;
 }

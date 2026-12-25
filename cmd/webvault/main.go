@@ -134,9 +134,16 @@ type args struct {
 	Kind         string             `json:"kind"`
 	Channel      api.NotifyChannel  `json:"channel"`
 	Zone         string             `json:"zone"`
+	// Passkey is an answer from a passkey, in place of Code, and Made a passkey that is new.
+	Passkey *api.PasskeyAnswer    `json:"passkey"`
+	Made    api.AddPasskeyRequest `json:"made"`
+	// Proof is for adding an authenticator app, where Code comes from that app.
+	Proof api.SecondFactor `json:"proof"`
 	// File is the file that has come along with the parameters.
 	File []byte `json:"-"`
 }
+
+func (a args) second() api.SecondFactor { return api.SecondFactor{Code: a.Code, Passkey: a.Passkey} }
 
 // twoFactorSecret is a new secret in the forms that the page shows it in.
 type twoFactorSecret struct {
@@ -367,7 +374,7 @@ func (c *core) answer(ctx context.Context, method string, a args) (any, error) {
 		}
 		return describe(b), client.Recover(ctx, c.api, b, a.Token, a.TakeOver)
 	case "login":
-		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.Code, a.Device)
+		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.second(), a.Device)
 		if err != nil {
 			return nil, err
 		}
@@ -484,11 +491,23 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 	case "twoFactor":
 		return away(c, func() (any, error) { return c.api.TwoFactor(ctx) })
 	case "enableTwoFactor":
-		return v.EnableTwoFactor(ctx, a.Password, a.Secret, a.Code)
+		return v.EnableTwoFactor(ctx, a.Password, a.Secret, a.Code, a.Proof)
 	case "disableTwoFactor":
-		return nil, v.DisableTwoFactor(ctx, a.Password, a.Code)
+		return nil, v.DisableTwoFactor(ctx, a.Password, a.second())
+	case "removeApp":
+		return nil, v.RemoveApp(ctx, a.Password, a.second())
 	case "newRecoveryCodes":
-		return v.NewRecoveryCodes(ctx, a.Password, a.Code)
+		return v.NewRecoveryCodes(ctx, a.Password, a.second())
+	case "askPasskey":
+		return v.AskPasskey(ctx, a.Password)
+	case "newPasskey":
+		return v.NewPasskey(ctx, a.Password, a.second())
+	case "addPasskey":
+		return away(c, func() (any, error) { return c.api.AddPasskey(ctx, a.Made) })
+	case "removePasskey":
+		return nil, v.RemovePasskey(ctx, a.Password, a.ID, a.second())
+	case "signInCode":
+		return v.SignInCode(ctx, a.Password, a.second())
 	case "backup":
 		return away(c, func() (any, error) { return c.api.Backup(ctx) })
 	case "backupNow":

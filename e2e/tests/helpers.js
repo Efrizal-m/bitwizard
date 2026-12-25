@@ -251,6 +251,37 @@ export async function openAccount(page, part) {
   await expect(page.getByRole('link', { name: 'Kembali ke akun' })).toBeVisible();
 }
 
+/**
+ * Gives the browser a device that keeps passkeys. Chromium has one for tests, with all of its
+ * own rules around it. In the others, which have none, Playwright answers in their place.
+ * dismiss makes the user say no from now on, or yes again.
+ */
+export async function passkeyDevice(page) {
+  const context = page.context();
+  await context.addInitScript(() => {
+    globalThis.PublicKeyCredential ??= class {}; // WebKit has no passkeys at all on Linux
+    for (const method of ['create', 'get']) {
+      const real = navigator.credentials?.[method];
+      if (!real) continue;
+      navigator.credentials[method] = function ask(...args) {
+        if (sessionStorage.getItem('dismiss')) return Promise.reject(new DOMException('The user said no.', 'NotAllowedError'));
+        return real.apply(this, args);
+      };
+    }
+  });
+  const dismiss = (no) => page.evaluate((value) => (value ? sessionStorage.setItem('dismiss', 'yes') : sessionStorage.removeItem('dismiss')), no);
+  if (test.info().project.use.defaultBrowserType !== 'chromium') {
+    await context.credentials.install();
+    return { dismiss, count: async () => (await context.credentials.get()).length };
+  }
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
+  });
+  return { dismiss, count: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length };
+}
+
 const unsquared = (squares) => squares.innerText().then((text) => text.replace(/\s/g, ''));
 
 /**
@@ -294,10 +325,10 @@ export async function formerPasswords(page) {
   return Promise.all((await past.locator('.squares').all()).map(unsquared));
 }
 
-/** Turns two-factor sign-in on and returns the key and the recovery codes. */
+/** Turns two-factor sign-in on with an app, and returns the key and the recovery codes. */
 export async function enableTwoFactor(page) {
   await openAccount(page, 'Verifikasi dua langkah');
-  await page.getByRole('button', { name: 'Aktifkan' }).click();
+  await page.getByRole('button', { name: 'Pasang aplikasi autentikator' }).click();
   await expect(page.getByRole('img', { name: 'Kode QR' })).toBeVisible();
   const key = await page.locator('.key').innerText();
   await page.getByLabel('Master password').fill(master);

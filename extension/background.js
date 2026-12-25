@@ -353,7 +353,7 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
   const work = methods[message.method];
   lockIfAway().then(() => work(message.params ?? {})).then(
     (result) => answer({ result }),
-    ({ code = 'invalid', message: text, retry_after }) => answer({ error: { code, message: text, retry_after } }),
+    ({ code = 'invalid', message: text, retry_after, factors }) => answer({ error: { code, message: text, retry_after, factors } }),
   );
   return true;
 });

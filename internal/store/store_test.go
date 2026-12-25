@@ -338,8 +338,8 @@ func TestTwoFactorState(t *testing.T) {
 		}
 		return n
 	}
-	if err := s.EnableTOTP(ctx, u.ID, []byte("sealed"), 100, codes("a", "b", "c"), 7); err != nil {
-		t.Fatal(err)
+	if first, err := s.EnableTOTP(ctx, u.ID, []byte("sealed"), 100, codes("a", "b", "c"), 7); err != nil || !first {
+		t.Fatal(first, err)
 	}
 	if got, _ := s.UserByID(ctx, u.ID); string(got.TOTPSecret) != "sealed" || got.TOTPLastStep != 100 || got.UpdatedAt != 7 || left() != 3 {
 		t.Fatalf("after enabling: %+v, %d codes", got, left())
@@ -369,11 +369,120 @@ func TestTwoFactorState(t *testing.T) {
 	if ok, _ := s.UseRecoveryCode(ctx, u.ID, []byte("a"), 9); ok {
 		t.Error("a code from the old set still works")
 	}
-	if err := s.DisableTOTP(ctx, u.ID, 10); err != nil {
-		t.Fatal(err)
+	if on, err := s.RemoveTOTP(ctx, u.ID, 10); err != nil || on {
+		t.Fatal(on, err)
 	}
 	if got, _ := s.UserByID(ctx, u.ID); got.TOTPSecret != nil || got.TOTPLastStep != 0 || left() != 0 {
 		t.Fatalf("after disabling: %+v, %d codes", got, left())
+	}
+}
+
+func TestPasskeys(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	key := func(name string) Passkey {
+		return Passkey{ID: "id-" + name, CredentialID: []byte("credential-" + name), PublicKey: []byte("key"), Origin: "https://a.example",
+			Transports: []string{"hybrid", "internal"}, Name: name, CreatedAt: 5}
+	}
+	left := func() int {
+		n, err := s.CountRecoveryCodes(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	names := func() (out []string) {
+		list, err := s.Passkeys(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range list {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+
+	// The recovery codes come with the first factor, whichever it is.
+	if first, err := s.AddPasskey(ctx, u.ID, key("a"), [][]byte{[]byte("1"), []byte("2")}, 7); err != nil || !first || left() != 2 {
+		t.Fatalf("first passkey: %t, %v, %d codes", first, err, left())
+	}
+	if list, _ := s.Passkeys(ctx, u.ID); !reflect.DeepEqual(list, []Passkey{key("a")}) {
+		t.Fatalf("passkeys = %+v", list)
+	}
+	if got, _ := s.UserByID(ctx, u.ID); got.UpdatedAt != 7 {
+		t.Errorf("updated at %d", got.UpdatedAt)
+	}
+	if first, err := s.AddPasskey(ctx, u.ID, key("b"), [][]byte{[]byte("3")}, 8); err != nil || first || left() != 2 {
+		t.Fatalf("second passkey: %t, %v, %d codes", first, err, left())
+	}
+	if first, err := s.EnableTOTP(ctx, u.ID, []byte("sealed"), 100, [][]byte{[]byte("4")}, 9); err != nil || first || left() != 2 {
+		t.Fatalf("an app next to the passkeys: %t, %v, %d codes", first, err, left())
+	}
+	twice := key("c")
+	twice.CredentialID = key("a").CredentialID
+	if _, err := s.AddPasskey(ctx, u.ID, twice, nil, 10); !errors.Is(err, ErrExists) {
+		t.Errorf("the same passkey again: %v", err)
+	}
+	if _, err := s.AddPasskey(ctx, "somebody else", key("d"), nil, 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a passkey for nobody: %v", err)
+	}
+
+	// They go with the last one.
+	if _, err := s.RemovePasskey(ctx, u.ID, "id-x", 11); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removing a passkey that is not there: %v", err)
+	}
+	if on, err := s.RemovePasskey(ctx, u.ID, "id-a", 11); err != nil || !on || left() != 2 || !reflect.DeepEqual(names(), []string{"b"}) {
+		t.Fatalf("after removing one passkey: %t, %v, %d codes, %v", on, err, left(), names())
+	}
+	if on, err := s.RemoveTOTP(ctx, u.ID, 12); err != nil || !on || left() != 2 {
+		t.Fatalf("after removing the app: %t, %v, %d codes", on, err, left())
+	}
+	if on, err := s.RemovePasskey(ctx, u.ID, "id-b", 13); err != nil || on || left() != 0 {
+		t.Fatalf("after removing the last factor: %t, %v, %d codes", on, err, left())
+	}
+
+	s.AddPasskey(ctx, u.ID, key("a"), [][]byte{[]byte("5")}, 14)
+	s.EnableTOTP(ctx, u.ID, []byte("sealed"), 100, nil, 14)
+	if err := s.DisableTwoFactor(ctx, u.ID, 15); err != nil || names() != nil || left() != 0 {
+		t.Fatalf("after switching it all off: %v, %v, %d codes", err, names(), left())
+	}
+	if got, _ := s.UserByID(ctx, u.ID); got.TOTPSecret != nil || got.TOTPLastStep != 0 {
+		t.Errorf("the app is still there: %+v", got)
+	}
+}
+
+// A passkey that counts has to be ahead each time. One that lives on several devices says 0.
+func TestPasskeysThatCount(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	add := func(id string, count int64) {
+		if _, err := s.AddPasskey(ctx, u.ID, Passkey{ID: id, CredentialID: []byte(id), PublicKey: []byte("key"), SignCount: count}, nil, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("counts", 7)
+	add("does not", 0)
+	add("starts late", 0)
+	for i, x := range []struct {
+		id    string
+		count int64
+		want  bool
+	}{
+		{"counts", 7, false}, {"counts", 6, false}, {"counts", 0, false}, {"counts", 8, true}, {"counts", 8, false}, {"counts", 100, true},
+		{"does not", 0, true}, {"does not", 0, true}, {"starts late", 1, true}, {"starts late", 0, false}, {"unknown", 1, false},
+	} {
+		if ok, err := s.UsePasskey(ctx, u.ID, x.id, x.count, int64(20+i)); err != nil || ok != x.want {
+			t.Errorf("%s says %d: %t, %v", x.id, x.count, ok, err)
+		}
+	}
+	if ok, _ := s.UsePasskey(ctx, "somebody else", "does not", 0, 50); ok {
+		t.Error("a passkey works for another account")
+	}
+	list, _ := s.Passkeys(ctx, u.ID)
+	for _, p := range list {
+		if want := map[string][2]int64{"counts": {100, 25}, "does not": {0, 27}, "starts late": {1, 28}}[p.ID]; p.SignCount != want[0] || p.UsedAt == nil || *p.UsedAt != want[1] {
+			t.Errorf("%s = %+v", p.ID, p)
+		}
 	}
 }
 
@@ -404,6 +513,8 @@ func dump(t *testing.T, s *Store, table string) (out []map[string]any, columns [
 	return out, columns
 }
 
+func must(_ bool, err error) error { return err }
+
 // A column that a backup forgets would only be noticed on the day the backup is needed.
 // This test fills every column of every table that a snapshot covers, and fails when a
 // table or column is added without deciding what a snapshot does with it.
@@ -423,7 +534,10 @@ func TestSnapshotCarriesEveryColumn(t *testing.T) {
 	for _, err := range []error{
 		old.CreateFirstUser(ctx, u),
 		old.SetBackupKey(ctx, u.ID, []byte("backup")),
-		old.EnableTOTP(ctx, u.ID, []byte("totp"), 33, [][]byte{[]byte("spent"), []byte("unused")}, 22),
+		must(old.EnableTOTP(ctx, u.ID, []byte("totp"), 33, [][]byte{[]byte("spent"), []byte("unused")}, 22)),
+		must(old.AddPasskey(ctx, u.ID, Passkey{ID: "passkey", CredentialID: []byte("credential"), PublicKey: []byte("key"), Origin: "https://a.example",
+			Transports: []string{"internal", "hybrid"}, Name: "Laptop", SignCount: 3, CreatedAt: 23}, nil, 23)),
+		must(old.UsePasskey(ctx, u.ID, "passkey", 4, 24)),
 		old.AddAudit(ctx, AuditEvent{UserID: u.ID, Type: "login", At: 55, IP: "::1", UserAgent: "test", Detail: "laptop"}),
 	} {
 		if err != nil {
@@ -646,6 +760,9 @@ func TestUpgradeFromTheFirstSchema(t *testing.T) {
 	u, err := s.UserByEmail(ctx, "budi@example.com")
 	if err != nil || u.Rev != 7 || u.TOTPSecret != nil || u.TOTPLastStep != 0 || u.BackupKey != nil {
 		t.Fatalf("user after the upgrade: %+v, %v", u, err)
+	}
+	if first, err := s.AddPasskey(ctx, id, Passkey{ID: "p", CredentialID: []byte("p"), PublicKey: []byte("key")}, nil, 3); err != nil || !first {
+		t.Fatalf("a passkey after the upgrade: %t, %v", first, err)
 	}
 	if items, latest, err := s.ItemsSince(ctx, id, 0); err != nil || len(items) != 1 || latest != 7 {
 		t.Fatalf("items after the upgrade: %+v at %d, %v", items, latest, err)

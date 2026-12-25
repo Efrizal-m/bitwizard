@@ -3,7 +3,7 @@ import { explain } from './messages.js';
 
 export async function ask(method, params) {
   const { result, error } = await chrome.runtime.sendMessage({ method, params });
-  if (error) throw Object.assign(new Error(error.message), { code: error.code, retryAfter: error.retry_after });
+  if (error) throw Object.assign(new Error(error.message), { code: error.code, retryAfter: error.retry_after, factors: error.factors });
   return result;
 }
 

@@ -662,7 +662,8 @@ func TestRecoverOnAnotherServer(t *testing.T) {
 	old.addItem("one")
 	secret := []byte("12345678901234567890")
 	sealed, _ := old.Ring.Seal(keyring.TOTP(old.user.ID), secret)
-	old.must(old.Store.EnableTOTP(ctx, old.user.ID, sealed, 9, [][]byte{[]byte("code-hash")}, 5))
+	_, err := old.Store.EnableTOTP(ctx, old.user.ID, sealed, 9, [][]byte{[]byte("code-hash")}, 5)
+	old.must(err)
 	old.must(old.Store.AddAudit(ctx, store.AuditEvent{UserID: old.user.ID, Type: "account_created", At: 4}))
 	old.must(old.Run(ctx))
 	var file []byte

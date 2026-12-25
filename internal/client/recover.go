@@ -77,8 +77,8 @@ func OpenBackup(data []byte, password string) (*Backup, error) {
 	if err := json.Unmarshal(doc, &snap); err != nil {
 		return nil, &FileError{Code: FileDamaged, Err: err}
 	}
-	if snap.Version != api.SnapshotVersion {
-		return nil, fileError(FileDamaged, "the backup has version %d, and this program reads version %d", snap.Version, api.SnapshotVersion)
+	if !snap.Readable() {
+		return nil, fileError(FileDamaged, "the backup has version %d, which this program cannot read; update it first", snap.Version)
 	}
 	vaultKey, err := vaultcrypto.UnwrapVaultKey(keys.KEK, snap.Account.WrappedVaultKey, snap.Account.UserID)
 	if err != nil {
