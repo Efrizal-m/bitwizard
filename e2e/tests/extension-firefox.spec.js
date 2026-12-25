@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { test as base, expect, email, master } from './helpers.js';
-import { pause, press, seed } from './extension.js';
+import { press, seed } from './extension.js';
 import { Firefox } from './firefox.js';
 
 const test = base.extend({
@@ -26,6 +26,8 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   const typed = () => firefox.run(() => [...document.querySelectorAll('input')].map((el) => el.value));
   const text = () => firefox.run(() => document.body.innerText);
   const filled = [email, 'kunci-toko-1'];
+  // What Enter or typing goes to in the real popup.
+  const popupFocus = () => firefox.inPopup(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent);
 
   await firefox.page('options.html');
   await firefox.type('Alamat server', 'vault.example');
@@ -43,7 +45,7 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await firefox.visit('www.toko.example');
   expect(await typed()).toEqual(['', '']);
   await press('alt+shift+l');
-  await pause(2000);
+  await expect.poll(popupFocus).toBe('Isi Toko');
   await press('Return');
   await expect.poll(typed).toEqual(filled);
 
@@ -51,8 +53,10 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await firefox.type('user', 'budi_s');
   await firefox.type('pass', 'rahasia-1');
   await press('alt+shift+l');
-  await pause(2000);
-  await press('Return', 'Escape'); // saves what was typed, and closes the popup
+  await expect.poll(popupFocus).toBe('Simpan');
+  await press('Return');
+  await expect.poll(popupFocus).toBe('Isi forum.example'); // saved, and offered like the others
+  await press('Escape');
   await expect.poll(async () => {
     await server.cli('sync');
     return server.cli('get', 'forum.example', '--field', 'password').catch(() => '');
@@ -63,11 +67,17 @@ test('works in Firefox as well', async ({ firefox, server }) => {
   await firefox.run(() => chrome.runtime.sendMessage({ method: 'lock' }));
   await expect.poll(text).toContain('Terkunci.');
   await firefox.visit('www.toko.example');
+  let t = Date.now();
+  const lap = (what) => { console.log(`UKUR ${what}: ${Date.now() - t} ms`); t = Date.now(); };
   await press('alt+l');
-  await pause(2000);
+  await expect.poll(() => firefox.inPopup(() => document.activeElement.type), { timeout: 30_000, intervals: [50] }).toBe('password');
+  lap('popup terkunci terbuka');
   await promisify(execFile)('xdotool', ['type', master]);
+  console.log('UKUR isi kolom', await firefox.inPopup(() => document.activeElement.value === 'kuda benar baterai staples'));
+  t = Date.now();
   await press('Return');
-  await pause(3000);
+  await expect.poll(async () => { const now = await popupFocus(); if (now !== 'Isi Toko') console.log('UKUR fokus', now, await firefox.inPopup(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 160))); return now; }, { timeout: 30_000, intervals: [300] }).toBe('Isi Toko');
+  lap('terbuka lagi');
   await press('Return');
   await expect.poll(typed).toEqual(filled);
 

@@ -78,6 +78,20 @@ export class Firefox extends Web {
     return this.ask('/execute/sync', { script: `return (${work}).apply(null, arguments)`, args });
   }
 
+  /** Runs a function in the popup under the toolbar button, once it has the keyboard. */
+  async inPopup(work) {
+    await this.ask('/moz/context', { context: 'chrome' });
+    try {
+      return await this.ask('/execute/sync', { args: [`return (${work})()`], script: `
+        const popup = document.querySelector('.webextension-popup-browser');
+        if (!popup || Services.focus.focusedElement !== popup) return null;
+        return popup.browsingContext.currentWindowGlobal.getActor('MarionetteCommands')
+          .executeScript(arguments[0], [], {}).catch(String); // it may be on its way out` });
+    } finally {
+      await this.ask('/moz/context', { context: 'content' });
+    }
+  }
+
   /** Finds an element, waiting for it if need be. */
   async find(xpath) {
     for (let tries = 0; ; tries++) {
