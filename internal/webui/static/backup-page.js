@@ -1,15 +1,11 @@
 // The server's backups: when, where, and whether they can be opened.
-import { h, busy, formatDay, formatTime } from './dom.js';
+import { h, busy, formatDay, formatSize, formatTime } from './dom.js';
 import { explain } from './messages.js';
 import { fileField, form, passwordField, saveFile, textField } from './forms.js';
 import { copyButton } from './secrets.js';
 
 const GUIDE = 'https://github.com/Efrizal-m/bitwizard/blob/main/docs/backup.md';
 const POLL_EVERY = 3000;
-
-function size(bytes) {
-  return bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1).replace('.', ',')} MB`;
-}
 
 const outside = (href, label) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label);
 
@@ -23,7 +19,7 @@ export async function backupPage(app) {
 
   function show(status) {
     app.backup = status;
-    app.showBackupState();
+    app.showAlerts();
     showSummary(app, summary, status, show);
     showDrive(app, drive, status, show);
   }
@@ -36,7 +32,7 @@ function showSummary(app, place, status, show) {
   const { drive } = status;
   place.replaceChildren(
     h('dl', { class: 'lines' },
-      row('Terakhir', status.last_at ? `${formatTime(status.last_at)} (${size(status.size)})` : 'Belum ada'),
+      row('Terakhir', status.last_at ? `${formatTime(status.last_at)} (${formatSize(status.size)})` : 'Belum ada'),
       row('Di luar server', drive.connected
         ? (drive.last_at ? `Google Drive, ${formatTime(drive.last_at)}` : 'Google Drive, belum ada yang diunggah')
         : 'Belum ada. Kalau server rusak, backup-nya ikut hilang.')),

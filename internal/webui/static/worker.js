@@ -2,7 +2,9 @@
 // to WebAssembly and answers one message at a time. The page locks the vault by
 // terminating this worker, which throws away its whole memory.
 import './wasm_exec.js';
+import { copy } from './offline-copy.js';
 
+globalThis.offlineCopy = copy;
 const ready = new Promise((resolve) => { globalThis.bitwizardReady = resolve; });
 
 async function start() {

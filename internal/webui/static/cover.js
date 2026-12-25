@@ -17,10 +17,15 @@ export function loadingScreen(app) {
   cover(app, h('p', { class: 'lead' }, 'Memuat\u2026'));
 }
 
+/** Leads to the copy in this browser where the vault itself does not open. */
+const copyHere = (app) => app.stored && h('p', { class: 'aside' }, `Di perangkat ini ada salinan vault dari ${formatTime(app.stored.synced_at)}. `,
+  h('button', { type: 'button', class: 'quiet', onclick: () => app.openCopy() }, 'Buka salinan'));
+
 export function failureScreen(app, text, action, retry) {
   cover(app, [
     h('p', { class: 'lead' }, text),
     h('div', { class: 'actions' }, h('button', { class: 'solid', onclick: retry }, action)),
+    copyHere(app),
   ]);
 }
 
@@ -68,6 +73,7 @@ export function setupScreen(app) {
     }),
     h('p', { class: 'aside' }, 'Pindah dari server lama? ',
       h('button', { type: 'button', class: 'quiet', onclick: () => recoverScreen(app) }, 'Pulihkan dari backup')),
+    copyHere(app),
   ]);
 }
 
@@ -120,6 +126,7 @@ export function loginScreen(app, message) {
         }
       },
     }),
+    copyHere(app),
   ]);
   if (app.email) password.input.focus();
 }
@@ -135,19 +142,24 @@ function codeScreen(app, login) {
   }));
 }
 
+/** Returns a function that tells the user something below the name of the account. */
 export function unlockScreen(app, message) {
   const password = passwordField('Master password');
+  const remark = h('p', { class: 'warning', role: 'status', hidden: true });
   cover(app, [
     h('p', { class: 'lead' }, message ?? 'Vault terkunci.'),
     h('p', { class: 'owner' }, app.email),
+    remark,
     form({
       fields: [password.row], submit: 'Buka kunci', working: 'Membuka\u2026',
-      async action() {
-        await app.resumed();
-        await app.call('unlock', { password: password.input.value });
-        await app.open();
-      },
-      extra: h('button', { type: 'button', class: 'plain', onclick: () => app.signOut() }, 'Keluar'),
+      action: () => app.unlock(password.input.value),
+      extra: app.detached
+        ? h('button', { type: 'button', class: 'plain', onclick: () => app.restart() }, 'Kembali')
+        : h('button', { type: 'button', class: 'plain', onclick: () => app.signOut() }, 'Keluar'),
     }),
   ]);
+  return (text) => {
+    remark.textContent = text;
+    remark.hidden = !text;
+  };
 }

@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,9 +29,9 @@ var static embed.FS
 
 // policy allows only this origin's own files. There is no inline script or style, forms
 // cannot submit anywhere, and script sinks accept only values from the page's one
-// Trusted Types policy, which exists to start the worker.
+// Trusted Types policy, which exists to start the workers.
 const policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; " +
-	"style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; " +
+	"style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 	"require-trusted-types-for 'script'; trusted-types bitwizard"
 
@@ -41,31 +42,47 @@ var workerPolicy = strings.Replace(policy, "connect-src 'self'", "connect-src 's
 
 const permissions = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=(self)"
 
-// assetsPlaceholder in index.html stands for the versioned asset directory.
-const assetsPlaceholder = "%ASSETS%"
+// Placeholders in index.html and sw.js: the versioned asset directory, and the files in it
+// that the page needs to run.
+const (
+	assetsPlaceholder = "%ASSETS%"
+	filesPlaceholder  = "%FILES%"
+)
 
 var contentTypes = map[string]string{
-	".html":  "text/html; charset=utf-8",
-	".css":   "text/css; charset=utf-8",
-	".js":    "text/javascript; charset=utf-8",
-	".svg":   "image/svg+xml",
-	".woff2": "font/woff2",
-	".wasm":  "application/wasm",
-	".txt":   "text/plain; charset=utf-8",
+	".html":        "text/html; charset=utf-8",
+	".css":         "text/css; charset=utf-8",
+	".js":          "text/javascript; charset=utf-8",
+	".svg":         "image/svg+xml",
+	".png":         "image/png",
+	".woff2":       "font/woff2",
+	".wasm":        "application/wasm",
+	".webmanifest": "application/manifest+json",
+	".txt":         "text/plain; charset=utf-8",
 }
+
+const (
+	cacheNever   = "no-cache" // ask the server every time
+	cacheForADay = "public, max-age=86400"
+	cacheForGood = "public, max-age=31536000, immutable"
+)
 
 type asset struct {
 	contentType string
+	cache       string
 	plain       []byte // nil when only the compressed form is embedded
 	gzipped     []byte // nil when compression does not help
 }
 
-// Handler serves the web vault. The page lives at /, everything else in a directory
-// named after a hash of all the files. That lets browsers cache assets for good, and
+// Handler serves the web vault. The page lives at /, and what it consists of in a
+// directory named after a hash of all the files. That lets browsers cache it for good, and
 // means an open page can never mix its own scripts with those of a newer server.
+//
+// Two things need an address that does not change. One is sw.js, which browsers fetch
+// again and again to find out about new versions. The other is app/, with what a phone
+// takes along when the vault goes on its home screen: a new address would be a new icon.
 type Handler struct {
-	index    asset
-	assets   map[string]asset
+	assets   map[string]asset // by path
 	complete bool
 }
 
@@ -108,14 +125,34 @@ func load(files fs.FS) (*Handler, error) {
 	if !ok {
 		return nil, fmt.Errorf("webui: index.html is missing")
 	}
-	delete(raw, "index.html")
 	dir := "/assets/" + hex.EncodeToString(sum.Sum(nil)[:8])
 	index.plain = bytes.ReplaceAll(index.plain, []byte(assetsPlaceholder), []byte(dir))
+	raw["index.html"] = index
 
-	h := &Handler{index: compress(index), assets: make(map[string]asset, len(raw))}
-	for name, a := range raw {
-		h.assets[dir+"/"+name] = compress(a)
+	h := &Handler{assets: make(map[string]asset, len(raw))}
+	add := func(address, cache string, a asset) {
+		a.cache = cache
+		h.assets[address] = compress(a)
 	}
+	var needed []string
+	for name, a := range raw {
+		switch {
+		case name == "sw.js":
+		case strings.HasPrefix(name, "app/"):
+			add("/"+name, cacheForADay, a)
+		default:
+			add(dir+"/"+name, cacheForGood, a)
+			if path.Ext(name) != ".txt" {
+				needed = append(needed, name)
+			}
+		}
+	}
+	add("/", cacheNever, index)
+	slices.Sort(needed)
+	worker := raw["sw.js"]
+	worker.plain = []byte(strings.NewReplacer(assetsPlaceholder, dir, filesPlaceholder, strings.Join(needed, " ")).Replace(string(worker.plain)))
+	add("/sw.js", cacheNever, worker)
+
 	_, hasModule := raw["vault.wasm"]
 	_, hasLoader := raw["wasm_exec.js"]
 	h.complete = hasModule && hasLoader
@@ -141,15 +178,12 @@ func compress(a asset) asset {
 func (h *Handler) Complete() bool { return h.complete }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.index, r.URL.Path == "/"
-	cache := "no-cache"
+	a, ok := h.assets[r.URL.Path]
 	if !ok {
-		if a, ok = h.assets[r.URL.Path]; !ok {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		cache = "public, max-age=31536000, immutable"
-	} else if !h.complete {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if r.URL.Path == "/" && !h.complete {
 		http.Error(w, "This build of the server does not include the web vault. Build it with `make build`.", http.StatusServiceUnavailable)
 		return
 	}
@@ -161,7 +195,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hdr.Set("Content-Security-Policy", workerPolicy)
 	}
 	hdr.Set("Permissions-Policy", permissions)
-	hdr.Set("Cache-Control", cache)
+	hdr.Set("Cache-Control", a.cache)
 	hdr.Set("Vary", "Accept-Encoding")
 	body := a.plain
 	switch {

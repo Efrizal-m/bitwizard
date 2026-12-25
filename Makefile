@@ -38,7 +38,7 @@ test-wasm:
 
 vet:
 	$(GO) vet ./...
-	GOOS=js GOARCH=wasm $(GO) vet ./cmd/webvault ./cmd/extension ./internal/bridge ./internal/client ./internal/site
+	GOOS=js GOARCH=wasm $(GO) vet ./cmd/webvault ./cmd/extension ./internal/bridge ./internal/client ./internal/promise ./internal/site
 
 # Regenerates the crypto test vectors from the Python reference implementation.
 vectors:

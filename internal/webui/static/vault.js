@@ -1,14 +1,5 @@
 // The page's side of the conversation with the worker.
-
-const workerURL = new URL('./worker.js', import.meta.url).href;
-
-// The page's only Trusted Types policy. It can do exactly one thing: start our worker.
-const policy = globalThis.trustedTypes?.createPolicy('bitwizard', {
-  createScriptURL(url) {
-    if (url !== workerURL) throw new TypeError('unexpected script URL');
-    return url;
-  },
-});
+import { scriptURL } from './scripts.js';
 
 export class VaultError extends Error {
   constructor({ code, message, retry_after: retryAfter }) {
@@ -30,7 +21,7 @@ export class Vault {
   }
 
   #start() {
-    const worker = new Worker(policy ? policy.createScriptURL(workerURL) : workerURL, { type: 'module' });
+    const worker = new Worker(scriptURL('vault'), { type: 'module' });
     worker.addEventListener('message', ({ data }) => {
       if (worker !== this.#worker) return; // a last word from a worker already terminated
       if (data.fatal) {
