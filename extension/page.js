@@ -7,7 +7,8 @@
 (() => {
   if (globalThis.bitwizardPage) return;
 
-  const has = (el, ...names) => names.some((n) => el.autocomplete.split(/\s+/).includes(n));
+  // Not el.autocomplete, which in Firefox is empty for what Firefox itself has no use for.
+  const has = (el, ...names) => (el.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((n) => names.includes(n));
 
   /** Everything the page says about a field, in one lower-case string. */
   function words(el) {

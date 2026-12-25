@@ -28,7 +28,8 @@ export class Firefox extends Web {
     await new Promise((resolve) => { this.proxy.listen(0, '127.0.0.1', resolve); });
 
     const port = await freePort();
-    this.driver = spawn('geckodriver', ['--port', port], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Firefox counts the extension's own pages as part of the system.
+    this.driver = spawn('geckodriver', ['--port', port, '--allow-system-access'], { stdio: ['ignore', 'pipe', 'pipe'] });
     for (const stream of [this.driver.stdout, this.driver.stderr]) stream.on('data', (chunk) => { this.log += chunk; });
     this.url = `http://127.0.0.1:${port}`;
     while (!await fetch(`${this.url}/status`).then((res) => res.ok, () => false)) await pause(100);

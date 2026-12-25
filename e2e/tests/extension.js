@@ -57,9 +57,10 @@ export class Browser extends Web {
     });
     this.context.on('page', (page) => this.watch(page));
     this.context.pages().forEach((page) => this.watch(page));
-    const worker = await this.worker();
-    this.id = new URL(worker.url()).host;
-    [this.page] = this.context.pages();
+    this.id = new URL((await this.worker()).url()).host;
+    // The extension opens its settings when it is installed, which is every time here.
+    await expect.poll(() => this.context.pages().some((page) => page.url().endsWith('/options.html'))).toBe(true);
+    this.page = await this.context.newPage();
   }
 
   /** Any script error or blocked resource in the extension's own pages fails the test. */
@@ -111,8 +112,12 @@ export class Browser extends Web {
 
   /** The settings page, which also has the form to sign in. */
   async settings() {
-    const page = await this.context.newPage();
-    await page.goto(`chrome-extension://${this.id}/options.html`);
+    let page = this.context.pages().find((open) => open.url().endsWith('/options.html'));
+    if (!page) {
+      page = await this.context.newPage();
+      await page.goto(`chrome-extension://${this.id}/options.html`);
+    }
+    await page.bringToFront();
     await page.locator('main').waitFor();
     return page;
   }

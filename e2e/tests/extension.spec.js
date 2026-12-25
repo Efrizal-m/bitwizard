@@ -26,9 +26,7 @@ test('connects once the browser allows it, with a two-factor code', async ({ chr
   await signIn(chrome.page, vault);
   const { key } = await enableTwoFactor(chrome.page);
 
-  // Installing the extension opens its page. Until it is connected, the popup leads there.
-  const settings = chrome.context.pages().find((page) => page.url().endsWith('/options.html')) ?? await chrome.settings();
-  await settings.bringToFront();
+  const settings = await chrome.settings();
   const sambungkan = settings.getByRole('button', { name: 'Sambungkan' });
   await settings.getByLabel('Email').fill(email);
   await settings.getByLabel('Master password').fill(master);
