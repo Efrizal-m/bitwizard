@@ -73,16 +73,16 @@ jobs:
             aarch64 | arm64) arch=arm64 ;;
             *) echo "::error::unsupported architecture"; exit 1 ;;
           esac
-          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
-            -ldflags "-s -w -X main.version=$(git describe --tags --always)" -o dist/ ./cmd/...
-          cp deploy/smoke.sh deploy/install.sh deploy/bitwizard.service dist/
+          make release ARCHS="$arch"
+          mv "dist/linux-$arch" package
+          cp deploy/smoke.sh deploy/install.sh deploy/bitwizard.service package/
 
       - name: Copy to the server
         run: |
           # The home directory rather than /tmp, which some servers mount noexec.
           remote="$(ssh vps 'mktemp -d "$HOME/bitwizard-ci.XXXXXXXX"')"
           echo "REMOTE_DIR=$remote" >> "$GITHUB_ENV"
-          scp -q dist/* "vps:$remote/"
+          scp -q package/* "vps:$remote/"
 
       - name: Smoke test on the server
         run: ssh vps "bash '$REMOTE_DIR/smoke.sh' '$REMOTE_DIR'"

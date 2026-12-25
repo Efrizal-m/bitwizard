@@ -34,6 +34,11 @@ const (
 	trashRetention = 30 * 24 * time.Hour
 	maxAuditEvents = 10000
 
+	// The session cookie of the web vault. Over HTTPS it carries the __Host- prefix,
+	// which makes the browser insist on Secure, Path=/ and no Domain attribute.
+	cookieName       = "bitwizard_session"
+	secureCookieName = "__Host-" + cookieName
+
 	metaServerSecret = "server_secret"
 	metaSetupToken   = "setup_token_hash"
 
@@ -52,6 +57,8 @@ type Config struct {
 	// that sets those headers itself; otherwise clients could spoof their address
 	// and dodge login throttling.
 	TrustProxy bool
+	// Web serves the web vault for every path outside the API. Nil leaves it out.
+	Web http.Handler
 	// OnSetupDone runs after the account has been created.
 	OnSetupDone func()
 	// Now is the clock; nil means time.Now.
@@ -63,6 +70,8 @@ type Server struct {
 	log         *slog.Logger
 	version     string
 	trustProxy  bool
+	web         http.Handler
+	crossOrigin *http.CrossOriginProtection
 	onSetupDone func()
 	now         func() time.Time
 	secret      []byte // keys the fake prelogin salts
@@ -74,6 +83,7 @@ type Server struct {
 func New(ctx context.Context, cfg Config) (*Server, error) {
 	s := &Server{
 		st: cfg.Store, log: cfg.Logger, version: cfg.Version, trustProxy: cfg.TrustProxy,
+		web: cfg.Web, crossOrigin: http.NewCrossOriginProtection(),
 		onSetupDone: cfg.OnSetupDone, now: cfg.Now, dummyHash: randomBytes(sha256.Size),
 	}
 	if s.log == nil {
@@ -119,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+api.Prefix+"/auth/prelogin", s.handlePrelogin)
 	mux.HandleFunc("POST "+api.Prefix+"/auth/login", s.handleLogin)
 	mux.HandleFunc("POST "+api.Prefix+"/auth/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("GET "+api.Prefix+"/session", s.auth(s.handleSession))
 	mux.HandleFunc("GET "+api.Prefix+"/sessions", s.auth(s.handleListSessions))
 	mux.HandleFunc("DELETE "+api.Prefix+"/sessions", s.auth(s.handleRevokeAllSessions))
 	mux.HandleFunc("DELETE "+api.Prefix+"/sessions/{id}", s.auth(s.handleRevokeSession))
@@ -129,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+api.Prefix+"/items/{id}/restore", s.auth(s.handleRestoreItem))
 	mux.HandleFunc("POST "+api.Prefix+"/account/password", s.auth(s.handleChangePassword))
 	mux.HandleFunc("GET "+api.Prefix+"/audit", s.auth(s.handleAudit))
+	if s.web != nil {
+		mux.Handle("GET /", s.web)
+	}
 	return s.middleware(mux)
 }
 
@@ -194,7 +208,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		if r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https") {
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if s.https(r) {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -209,6 +225,12 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
 				"ms", time.Since(start).Milliseconds(), "ip", s.clientIP(r))
 		}()
+		// No other website may make a browser change anything here, whether or not it
+		// holds a session cookie. Clients that are not browsers are unaffected.
+		if err := s.crossOrigin.Check(r); err != nil {
+			fail(sw, http.StatusForbidden, api.CodeCrossOrigin, "cross-origin request refused")
+			return
+		}
 		next.ServeHTTP(sw, r)
 	})
 }
@@ -218,10 +240,13 @@ type authed struct {
 	session *store.Session
 }
 
-// auth resolves the bearer token to a live session before calling next.
+// auth resolves the bearer token or session cookie to a live session before calling next.
 func (s *Server) auth(next func(http.ResponseWriter, *http.Request, authed)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.Header.Get("Authorization") == "" {
+			token, ok = s.cookieToken(r)
+		}
 		if !ok || token == "" {
 			fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "missing session token")
 			return
@@ -249,6 +274,43 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, authed)) htt
 			}
 		}
 		next(w, r, authed{user: user, session: sess})
+	}
+}
+
+// ---- browser sessions ----
+
+// https reports whether the client reached us over TLS, directly or through our proxy.
+func (s *Server) https(r *http.Request) bool {
+	return r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https")
+}
+
+func (s *Server) sessionCookie(r *http.Request, token string, maxAge int) *http.Cookie {
+	c := &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	}
+	if s.https(r) {
+		c.Name, c.Secure = secureCookieName, true
+	}
+	return c
+}
+
+func (s *Server) cookieToken(r *http.Request) (string, bool) {
+	c, err := r.Cookie(s.sessionCookie(r, "", 0).Name)
+	if err != nil {
+		return "", false
+	}
+	return c.Value, true
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, s.sessionCookie(r, token, int(sessionTTL/time.Second)))
+}
+
+// clearCookie removes the session cookie from a browser that sent one.
+func (s *Server) clearCookie(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.cookieToken(r); ok {
+		http.SetCookie(w, s.sessionCookie(r, "", -1))
 	}
 }
 
@@ -407,10 +469,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, user.ID, "login_success", sess.DeviceName)
-	writeJSON(w, http.StatusOK, api.LoginResponse{
+	res := api.LoginResponse{
 		SessionToken: token, SessionID: sess.ID, ExpiresAt: sess.ExpiresAt,
 		UserID: user.ID, KDF: user.KDF, WrappedVaultKey: user.WrappedVaultKey,
-	})
+	}
+	if req.Web {
+		// Signing in again in the same browser replaces its session; retire the old one.
+		if old, ok := s.cookieToken(r); ok {
+			sum := sha256.Sum256([]byte(old))
+			if prev, err := s.st.SessionByTokenHash(ctx, sum[:], now.UnixMilli()); err == nil {
+				if _, err := s.st.DeleteSession(ctx, prev.UserID, prev.ID); err != nil {
+					s.log.Error("retire replaced session", "err", err)
+				}
+			}
+		}
+		s.setCookie(w, r, token)
+		res.SessionToken = ""
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // ---- authenticated endpoints ----
@@ -421,7 +497,19 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, a authed) 
 		return
 	}
 	s.audit(r, a.user.ID, "logout", a.session.DeviceName)
+	s.clearCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSession returns what a client needs to unlock the vault it is signed in to.
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request, a authed) {
+	if token, ok := s.cookieToken(r); ok && r.Header.Get("Authorization") == "" {
+		s.setCookie(w, r, token) // the session's lifetime slides, so the cookie's must too
+	}
+	writeJSON(w, http.StatusOK, api.SessionInfo{
+		SessionID: a.session.ID, ExpiresAt: a.session.ExpiresAt, UserID: a.user.ID, Email: a.user.Email,
+		KDF: a.user.KDF, WrappedVaultKey: a.user.WrappedVaultKey,
+	})
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, a authed) {
@@ -460,6 +548,7 @@ func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.audit(r, a.user.ID, "all_sessions_revoked", "")
+	s.clearCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 

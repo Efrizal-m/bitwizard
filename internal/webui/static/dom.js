@@ -1,0 +1,74 @@
+// Helpers for building the page. Strings always become text nodes, never markup, so
+// nothing stored in the vault can turn into HTML.
+
+const properties = new Set(['value', 'checked', 'disabled', 'open', 'hidden']);
+
+/** Creates an element: h('p', { class: 'x', onclick: fn }, 'text', otherElement). */
+export function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (properties.has(key)) el[key] = value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== undefined && c !== null && c !== false));
+  return el;
+}
+
+let serial = 0;
+
+/** A labelled input. Returns the wrapper and the input itself. */
+export function field(label, props = {}, { hint, tag = 'input' } = {}) {
+  const id = `f${++serial}`;
+  const hintID = hint ? `${id}h` : undefined;
+  const input = h(tag, { id, 'aria-describedby': hintID, autocomplete: 'off', ...props });
+  const row = h('div', { class: 'field' },
+    h('label', { for: id }, label),
+    h('div', { class: 'control' }, input, hint && h('p', { class: 'hint', id: hintID }, hint)));
+  return { row, input };
+}
+
+const dateTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+const dateOnly = new Intl.DateTimeFormat('id-ID', { dateStyle: 'long' });
+
+export const formatTime = (ms) => dateTime.format(new Date(ms));
+export const formatDate = (ms) => dateOnly.format(new Date(ms));
+
+/**
+ * Runs an async action from a button or form: disables the submitter while it runs and
+ * hands any failure to onError.
+ */
+export async function busy(button, label, action, onError) {
+  const idle = button.textContent;
+  button.disabled = true;
+  if (label) button.textContent = label;
+  try {
+    await action();
+  } catch (err) {
+    onError(err);
+  } finally {
+    button.disabled = false;
+    button.textContent = idle;
+  }
+}
+
+/** Asks for confirmation in a dialog. Resolves to true when the user agrees. */
+export function confirmDialog({ title, body, action, danger = false }) {
+  return new Promise((resolve) => {
+    const dialog = h('dialog', { 'aria-labelledby': 'dialog-title' },
+      h('form', { method: 'dialog' },
+        h('h2', { id: 'dialog-title' }, title),
+        body && h('p', {}, body),
+        h('div', { class: 'actions' },
+          h('button', { class: danger ? 'solid danger' : 'solid', value: 'yes' }, action),
+          h('button', { class: 'plain', value: 'no' }, 'Batal'))));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'yes');
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}

@@ -12,12 +12,14 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 |---|---|---|
 | M0 | Paket kripto, spesifikasi format, test vector dari implementasi referensi terpisah | Selesai |
 | M1 | Server API, penyimpanan SQLite, pustaka klien, CLI `bwz` | Selesai |
-| M2 | Web vault | Belum |
+| M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | 2FA TOTP, impor dan ekspor, backup otomatis, TLS atau VPN | Belum |
 | M4 | Ekstensi browser | Belum |
 
-Yang sudah berjalan di M1:
+Yang sudah berjalan:
 
+- Web vault: buat akun, login, cari, tambah, ubah, generator, salin dengan pembersihan clipboard,
+  kunci otomatis setelah 15 menit, sampah, daftar perangkat, dan ganti master password.
 - Satu akun per server, dibuat sekali dengan token setup yang ditulis server ke direktori datanya.
 - Login dengan kunci turunan Argon2id. Sesi bisa dilihat dan dicabut, dan kedaluwarsa setelah 30 hari tanpa aktivitas.
 - Item login dan catatan aman, dengan tag, favorit, field kustom, sampah 30 hari, dan penghapusan permanen.
@@ -35,21 +37,26 @@ Yang sudah berjalan di M1:
 - Server menyimpan hash kunci autentikasi, vault key yang terbungkus, dan ciphertext item. Nama
   item, URL, username, password, catatan, dan tag semuanya berada di dalam ciphertext.
 - Klien menolak parameter KDF yang lemah dari server.
+- Web vault memakai kode kripto Go yang sama dengan CLI, di-compile ke WebAssembly. Vault key hanya
+  ada di memori sebuah Web Worker, dan mengunci vault mematikan worker itu.
 - Master password yang terlupa tidak bisa dipulihkan. Ini disengaja.
 
-Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md).
+Rinciannya ada di [docs/crypto-spec.md](docs/crypto-spec.md) dan [docs/web-vault.md](docs/web-vault.md).
 
 ## Mulai cepat
 
 Butuh Go 1.27 atau lebih baru.
 
 ```sh
-make build                       # menghasilkan bin/bitwizardd dan bin/bwz
-
-# Terminal 1: server, mendengarkan di 127.0.0.1:8222
+make build                       # menghasilkan bin/bitwizardd (dengan web vault) dan bin/bwz
 ./bin/bitwizardd --data-dir ./data
+```
 
-# Terminal 2: buat akun, login, lalu pakai
+Buka <http://127.0.0.1:8222>, lalu buat akun dengan token di `./data/setup-token`.
+
+Hal yang sama lewat CLI:
+
+```sh
 ./bin/bwz setup --server http://127.0.0.1:8222 --email kamu@example.com --setup-token-file ./data/setup-token
 ./bin/bwz login --server http://127.0.0.1:8222 --email kamu@example.com
 ./bin/bwz add --name "Email" --username kamu --uri https://mail.example.com --tag pribadi --generate
@@ -71,6 +78,7 @@ make test          # semua test
 make test-race     # dengan race detector
 make test-wasm     # paket kripto sebagai WebAssembly, dijalankan dengan Node.js
 make build && bash deploy/smoke.sh bin   # alur lengkap dengan binary sungguhan
+cd e2e && npm ci && npx playwright test  # web vault di browser sungguhan
 ```
 
 Test end-to-end di `internal/client` menjalankan server, penyimpanan, dan klien yang sebenarnya,
@@ -85,19 +93,25 @@ Tes di VPS dan cara deploy dijelaskan di [docs/deploy-vps.md](docs/deploy-vps.md
 |---|---|
 | `cmd/bitwizardd` | Binary server |
 | `cmd/bwz` | Binary CLI |
+| `cmd/webvault` | Inti web vault, di-compile ke WebAssembly |
 | `internal/vaultcrypto` | Kripto sisi klien, tanpa I/O, bisa di-compile ke WebAssembly |
 | `internal/api` | Bentuk pesan JSON antara klien dan server |
 | `internal/store` | Penyimpanan SQLite dan migrasi skema |
 | `internal/server` | HTTP API, sesi, pembatasan login |
-| `internal/client` | Klien API, enkripsi item, salinan lokal |
+| `internal/client` | Klien API, enkripsi item, generator, salinan lokal. Dipakai CLI dan web vault |
+| `internal/webui` | Halaman web vault dan penyajiannya |
+| `e2e` | Tes browser dengan Playwright |
 | `deploy` | Unit systemd, skrip pasang, smoke test |
-| `docs` | Spesifikasi kripto dan panduan VPS |
+| `docs` | Spesifikasi kripto, web vault, dan panduan VPS |
 
 ## Batasan saat ini
 
-- Belum ada 2FA, impor dan ekspor, web vault, maupun backup otomatis.
+- Belum ada 2FA, impor dan ekspor, maupun backup otomatis.
+- HP baru bisa mengakses server setelah VPN atau HTTPS disiapkan di M3.
 - CLI meminta master password di setiap perintah. Perintah `unlock` belum ada.
-- Generator baru menghasilkan password acak, belum passphrase.
+- Kata-kata passphrase berbahasa Inggris, dari daftar kata EFF.
 - Driver SQLite yang dipakai adalah `github.com/ncruces/go-sqlite3` (pure Go, tanpa CGO). Kode
   hanya memakai `database/sql`, jadi driver bisa diganti tanpa mengubah logika.
 - Batasan kriptografi tercatat di bagian akhir [docs/crypto-spec.md](docs/crypto-spec.md).
+
+Font dan daftar kata dari pihak lain tercantum di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -52,6 +52,13 @@ fi
 
 echo "bitwizardd $(/usr/local/bin/bitwizardd --version) is running on 127.0.0.1:$PORT"
 if [ -f "$DATA/setup-token" ]; then
-	echo "No account yet. Create it on this machine with:"
-	echo "  bwz setup --server http://127.0.0.1:$PORT --email YOUR_EMAIL --setup-token-file $DATA/setup-token"
+	cat <<-TEXT
+	No account yet. Create it from your own computer, not on this server, so that the
+	master password is never typed here:
+	  1. On your computer, open a tunnel and leave it running:
+	       ssh -N -L $PORT:127.0.0.1:$PORT USER@THIS_SERVER
+	  2. Open http://127.0.0.1:$PORT in your browser.
+	  3. Enter the setup token, which this command on the server prints:
+	       cat $DATA/setup-token
+	TEXT
 fi

@@ -174,13 +174,14 @@ func TestRequestsWithoutAValidSessionAreRejected(t *testing.T) {
 		{http.MethodPost, api.Prefix + "/items"},
 		{http.MethodPut, api.Prefix + "/items/" + vaultcrypto.NewID()},
 		{http.MethodDelete, api.Prefix + "/items/" + vaultcrypto.NewID()},
+		{http.MethodGet, api.Prefix + "/session"},
 		{http.MethodGet, api.Prefix + "/sessions"},
 		{http.MethodDelete, api.Prefix + "/sessions"},
 		{http.MethodPost, api.Prefix + "/account/password"},
 		{http.MethodGet, api.Prefix + "/audit"},
 		{http.MethodPost, api.Prefix + "/auth/logout"},
 	} {
-		for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer not-a-session"}, {"Authorization": "Basic abc"}} {
+		for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer not-a-session"}, {"Authorization": "Basic abc"}, {"Cookie": cookieName + "=not-a-session"}} {
 			rec := call(h, target.method, target.path, "{}", hdr)
 			if rec.Code != http.StatusUnauthorized || code(t, rec) != api.CodeUnauthorized {
 				t.Errorf("%s %s with %v: status %d", target.method, target.path, hdr, rec.Code)
@@ -279,6 +280,145 @@ func TestMalformedInputIsRejected(t *testing.T) {
 	sessions, _ := st.ListSessions(ctx, valid.UserID, 0)
 	if len(sessions) != 1 || sessions[0].DeviceName != "test" {
 		t.Errorf("device name stored as %q", sessions[0].DeviceName)
+	}
+}
+
+// account creates the server's account directly in the store and returns the key that
+// signs in to it.
+func account(t *testing.T, st *store.Store) (store.User, []byte) {
+	t.Helper()
+	key := bytes.Repeat([]byte{7}, vaultcrypto.KeySize)
+	u := store.User{ID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(),
+		AuthHash: vaultcrypto.AuthHash(key), WrappedVaultKey: make([]byte, vaultcrypto.WrappedKeySize), CreatedAt: 1}
+	if err := st.CreateFirstUser(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u, key
+}
+
+func webLogin(t *testing.T, h http.Handler, key []byte, hdr map[string]string) (*http.Cookie, api.LoginResponse) {
+	t.Helper()
+	raw, _ := json.Marshal(api.LoginRequest{Email: "budi@example.com", AuthKey: key, DeviceName: "browser", Web: true})
+	rec := call(h, http.MethodPost, api.Prefix+"/auth/login", string(raw), hdr)
+	var res api.LoginResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("web login: status %d %s", rec.Code, rec.Body)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("web login set %d cookies", len(cookies))
+	}
+	return cookies[0], res
+}
+
+func TestWebSessionLivesInAProtectedCookie(t *testing.T) {
+	s, st, now := newServer(t, true)
+	h := s.Handler()
+	u, key := account(t, st)
+
+	c, res := webLogin(t, h, key, nil)
+	if res.SessionToken != "" {
+		t.Error("the token was also returned to the page")
+	}
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" || c.MaxAge != 30*24*3600 {
+		t.Errorf("cookie attributes: %+v", c)
+	}
+	withCookie := func(c *http.Cookie) map[string]string { return map[string]string{"Cookie": c.Name + "=" + c.Value} }
+
+	// After a reload the page can fetch what it needs to unlock again.
+	rec := call(h, http.MethodGet, api.Prefix+"/session", "", withCookie(c))
+	var info api.SessionInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil || info.UserID != u.ID || info.Email != u.Email || len(info.WrappedVaultKey) != vaultcrypto.WrappedKeySize {
+		t.Fatalf("session info: %d %s", rec.Code, rec.Body)
+	}
+	if again := rec.Result().Cookies(); len(again) != 1 || again[0].Value != c.Value || again[0].MaxAge != c.MaxAge {
+		t.Errorf("the cookie was not renewed: %+v", again)
+	}
+
+	// Signing in again in the same browser replaces the session instead of piling up.
+	second, _ := webLogin(t, h, key, withCookie(c))
+	if rec := call(h, http.MethodGet, api.Prefix+"/sync", "", withCookie(c)); rec.Code != http.StatusUnauthorized {
+		t.Errorf("replaced session still works: status %d", rec.Code)
+	}
+	if list, _ := st.ListSessions(context.Background(), u.ID, now.UnixMilli()); len(list) != 1 {
+		t.Errorf("%d sessions after signing in twice", len(list))
+	}
+
+	// Logging out ends the session and removes the cookie.
+	out := call(h, http.MethodPost, api.Prefix+"/auth/logout", "", withCookie(second))
+	if gone := out.Result().Cookies(); out.Code != http.StatusNoContent || len(gone) != 1 || gone[0].MaxAge >= 0 {
+		t.Errorf("logout: status %d, cookies %+v", out.Code, gone)
+	}
+	if rec := call(h, http.MethodGet, api.Prefix+"/session", "", withCookie(second)); rec.Code != http.StatusUnauthorized {
+		t.Errorf("session works after logout: status %d", rec.Code)
+	}
+
+	// Over HTTPS the cookie is locked to this host and never sent in the clear.
+	https := map[string]string{"X-Forwarded-Proto": "https"}
+	sc, _ := webLogin(t, h, key, https)
+	if sc.Name != "__Host-bitwizard_session" || !sc.Secure {
+		t.Errorf("https cookie: %+v", sc)
+	}
+	if rec := call(h, http.MethodGet, api.Prefix+"/session", "", withCookie(sc)); rec.Code != http.StatusUnauthorized {
+		t.Error("the https cookie was accepted over plain http")
+	}
+}
+
+func TestOtherWebsitesCannotAct(t *testing.T) {
+	s, st, _ := newServer(t, false)
+	h := s.Handler()
+	_, key := account(t, st)
+	c, _ := webLogin(t, h, key, nil)
+	cookie := c.Name + "=" + c.Value
+
+	for name, hdr := range map[string]map[string]string{
+		"cross-site":             {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+		"same-site subdomain":    {"Sec-Fetch-Site": "same-site", "Origin": "https://other.example.com"},
+		"old browser, by origin": {"Origin": "https://evil.example"},
+	} {
+		hdr["Cookie"] = cookie
+		for _, path := range []string{"/auth/logout", "/auth/login", "/auth/prelogin", "/items"} {
+			rec := call(h, http.MethodPost, api.Prefix+path, "{}", hdr)
+			if rec.Code != http.StatusForbidden || code(t, rec) != api.CodeCrossOrigin {
+				t.Errorf("%s, POST %s: status %d", name, path, rec.Code)
+			}
+		}
+	}
+	// The page itself and clients that are not browsers are unaffected.
+	for name, hdr := range map[string]map[string]string{
+		"own page":    {"Sec-Fetch-Site": "same-origin", "Origin": "http://example.com"},
+		"own origin":  {"Origin": "http://example.com"}, // httptest requests go to example.com
+		"not browser": {},
+	} {
+		hdr["Cookie"] = cookie
+		if rec := call(h, http.MethodDelete, api.Prefix+"/sessions/"+vaultcrypto.NewID(), "", hdr); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", name, rec.Code)
+		}
+	}
+}
+
+func TestWebVaultDoesNotShadowTheAPI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	s, err := New(context.Background(), Config{Store: st, Web: page})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	for path, want := range map[string]int{
+		"/": http.StatusTeapot, "/assets/x": http.StatusTeapot,
+		"/healthz": http.StatusOK, api.Prefix + "/status": http.StatusOK, api.Prefix + "/sync": http.StatusUnauthorized,
+	} {
+		if rec := call(h, http.MethodGet, path, "", nil); rec.Code != want {
+			t.Errorf("GET %s: status %d, want %d", path, rec.Code, want)
+		}
+	}
+	if rec := call(h, http.MethodPost, "/", "", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /: status %d", rec.Code)
 	}
 }
 

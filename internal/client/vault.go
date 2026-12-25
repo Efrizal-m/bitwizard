@@ -2,15 +2,11 @@ package client
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
-	"net/http"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
@@ -85,7 +81,7 @@ func Setup(ctx context.Context, a *API, email, password, setupToken string) erro
 	if err != nil {
 		return err
 	}
-	return a.do(ctx, http.MethodPost, api.Prefix+"/setup", api.SetupRequest{
+	return a.do(ctx, methodPost, api.Prefix+"/setup", api.SetupRequest{
 		SetupToken: strings.TrimSpace(setupToken), UserID: userID, Email: email,
 		KDF: kdf, AuthKey: keys.Auth, WrappedVaultKey: wrapped,
 	}, nil)
@@ -102,7 +98,7 @@ type Vault struct {
 // Login authenticates and returns an unlocked vault with an empty local cache.
 func Login(ctx context.Context, a *API, email, password, device string) (*Vault, error) {
 	var pre api.PreloginResponse
-	if err := a.do(ctx, http.MethodPost, api.Prefix+"/auth/prelogin", api.PreloginRequest{Email: email}, &pre); err != nil {
+	if err := a.do(ctx, methodPost, api.Prefix+"/auth/prelogin", api.PreloginRequest{Email: email}, &pre); err != nil {
 		return nil, err
 	}
 	// DeriveMasterKeys enforces the lower bounds, so a hostile server cannot make
@@ -113,7 +109,9 @@ func Login(ctx context.Context, a *API, email, password, device string) (*Vault,
 	}
 	defer keys.Zero()
 	var res api.LoginResponse
-	err = a.do(ctx, http.MethodPost, api.Prefix+"/auth/login", api.LoginRequest{Email: email, AuthKey: keys.Auth, DeviceName: device}, &res)
+	err = a.do(ctx, methodPost, api.Prefix+"/auth/login", api.LoginRequest{
+		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: webSession,
+	}, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +124,19 @@ func Login(ctx context.Context, a *API, email, password, device string) (*Vault,
 		Server: a.BaseURL, Email: strings.ToLower(strings.TrimSpace(email)), UserID: res.UserID,
 		SessionToken: res.SessionToken, SessionID: res.SessionID, KDF: pre.KDF,
 		WrappedVaultKey: res.WrappedVaultKey, Items: map[string]api.Item{},
+	}}, nil
+}
+
+// Resume returns a locked, empty vault for the session the caller is already signed in
+// with. A browser uses it after a reload, when only its session cookie has survived.
+func Resume(ctx context.Context, a *API) (*Vault, error) {
+	var info api.SessionInfo
+	if err := a.do(ctx, methodGet, api.Prefix+"/session", nil, &info); err != nil {
+		return nil, err
+	}
+	return &Vault{API: a, State: &State{
+		Server: a.BaseURL, Email: info.Email, UserID: info.UserID, SessionToken: a.Token, SessionID: info.SessionID,
+		KDF: info.KDF, WrappedVaultKey: info.WrappedVaultKey, Items: map[string]api.Item{},
 	}}, nil
 }
 
@@ -186,7 +197,7 @@ func (v *Vault) Sync(ctx context.Context) (int, error) {
 
 func (v *Vault) fetch(ctx context.Context, since int64) (*api.SyncResponse, error) {
 	var res api.SyncResponse
-	err := v.API.do(ctx, http.MethodGet, fmt.Sprintf("%s/sync?since=%d", api.Prefix, since), nil, &res)
+	err := v.API.do(ctx, methodGet, fmt.Sprintf("%s/sync?since=%d", api.Prefix, since), nil, &res)
 	return &res, err
 }
 
@@ -309,7 +320,7 @@ func (v *Vault) Add(ctx context.Context, d ItemData) (*Entry, error) {
 		return nil, err
 	}
 	var it api.Item
-	if err := v.API.do(ctx, http.MethodPost, api.Prefix+"/items", api.CreateItemRequest{ID: id, Blob: blob}, &it); err != nil {
+	if err := v.API.do(ctx, methodPost, api.Prefix+"/items", api.CreateItemRequest{ID: id, Blob: blob}, &it); err != nil {
 		return nil, err
 	}
 	return v.stored(it, id, blob)
@@ -327,7 +338,7 @@ func (v *Vault) Update(ctx context.Context, id string, d ItemData) (*Entry, erro
 		return nil, err
 	}
 	var it api.Item
-	err = v.API.do(ctx, http.MethodPut, api.Prefix+"/items/"+id, api.UpdateItemRequest{Blob: blob, BaseRev: cur.Rev}, &it)
+	err = v.API.do(ctx, methodPut, api.Prefix+"/items/"+id, api.UpdateItemRequest{Blob: blob, BaseRev: cur.Rev}, &it)
 	if err = v.absorbConflict(err); err != nil {
 		return nil, err
 	}
@@ -344,17 +355,17 @@ func (v *Vault) stored(it api.Item, id string, blob []byte) (*Entry, error) {
 
 // Trash moves an item to the trash, from which it can be restored for 30 days.
 func (v *Vault) Trash(ctx context.Context, id string) error {
-	return v.changeState(ctx, http.MethodDelete, id, "?base_rev=%d", nil)
+	return v.changeState(ctx, methodDelete, id, "?base_rev=%d", nil)
 }
 
 // Purge erases an item for good.
 func (v *Vault) Purge(ctx context.Context, id string) error {
-	return v.changeState(ctx, http.MethodDelete, id, "?purge=1&base_rev=%d", nil)
+	return v.changeState(ctx, methodDelete, id, "?purge=1&base_rev=%d", nil)
 }
 
 // Restore takes an item out of the trash.
 func (v *Vault) Restore(ctx context.Context, id string) error {
-	return v.changeState(ctx, http.MethodPost, id, "/restore", func(rev int64) any { return api.RevRequest{BaseRev: rev} })
+	return v.changeState(ctx, methodPost, id, "/restore", func(rev int64) any { return api.RevRequest{BaseRev: rev} })
 }
 
 func (v *Vault) changeState(ctx context.Context, method, id, suffix string, body func(rev int64) any) error {
@@ -416,7 +427,7 @@ func (v *Vault) ChangePassword(ctx context.Context, current, next string) error 
 	if err != nil {
 		return err
 	}
-	err = v.API.do(ctx, http.MethodPost, api.Prefix+"/account/password", api.ChangePasswordRequest{
+	err = v.API.do(ctx, methodPost, api.Prefix+"/account/password", api.ChangePasswordRequest{
 		CurrentAuthKey: old.Auth, KDF: kdf, AuthKey: fresh.Auth, WrappedVaultKey: wrapped,
 	}, nil)
 	if err != nil {
@@ -428,82 +439,9 @@ func (v *Vault) ChangePassword(ctx context.Context, current, next string) error 
 
 // Logout revokes this device's session on the server.
 func (v *Vault) Logout(ctx context.Context) error {
-	err := v.API.do(ctx, http.MethodPost, api.Prefix+"/auth/logout", nil, nil)
+	err := v.API.do(ctx, methodPost, api.Prefix+"/auth/logout", nil, nil)
 	if IsCode(err, api.CodeUnauthorized) {
 		return nil // already revoked or expired
 	}
 	return err
-}
-
-// CheckMasterPassword applies a minimum bar to a new master password. It is a floor,
-// not a strength meter: the vault is only as strong as this password, so a long
-// passphrase of several random words is the right choice.
-func CheckMasterPassword(password string) error {
-	distinct := map[rune]bool{}
-	for _, r := range password {
-		distinct[r] = true
-	}
-	switch {
-	case utf8.RuneCountInString(password) < 12:
-		return errors.New("master password must be at least 12 characters; a passphrase of four or more random words is better")
-	case len(distinct) < 6:
-		return errors.New("master password repeats too few distinct characters")
-	}
-	return nil
-}
-
-// GenOptions selects the character classes of a generated password.
-type GenOptions struct {
-	Length    int
-	NoUpper   bool
-	NoLower   bool
-	NoDigits  bool
-	NoSymbols bool
-}
-
-// Look-alike characters (l, I, O, 0, 1) are left out so passwords survive being read aloud or retyped.
-const (
-	genLower   = "abcdefghijkmnopqrstuvwxyz"
-	genUpper   = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-	genDigits  = "23456789"
-	genSymbols = "!@#$%^&*-_=+?"
-)
-
-// GeneratePassword returns a random password drawn uniformly from all strings of the
-// requested length that contain at least one character of every selected class.
-func GeneratePassword(o GenOptions) (string, error) {
-	var classes []string
-	for _, c := range []struct {
-		off bool
-		set string
-	}{{o.NoLower, genLower}, {o.NoUpper, genUpper}, {o.NoDigits, genDigits}, {o.NoSymbols, genSymbols}} {
-		if !c.off {
-			classes = append(classes, c.set)
-		}
-	}
-	if len(classes) == 0 {
-		return "", errors.New("at least one character class must be enabled")
-	}
-	if o.Length < 8 || o.Length > 128 {
-		return "", errors.New("password length must be between 8 and 128")
-	}
-	alphabet := strings.Join(classes, "")
-	size := big.NewInt(int64(len(alphabet)))
-	for {
-		out := make([]byte, o.Length)
-		for i := range out {
-			n, err := rand.Int(rand.Reader, size)
-			if err != nil {
-				return "", err
-			}
-			out[i] = alphabet[n.Int64()]
-		}
-		complete := true
-		for _, set := range classes {
-			complete = complete && strings.ContainsAny(string(out), set)
-		}
-		if complete { // rejection keeps the distribution uniform over the valid strings
-			return string(out), nil
-		}
-	}
 }

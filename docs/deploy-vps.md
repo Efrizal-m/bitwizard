@@ -67,6 +67,7 @@ orang yang punya akses tulis ke repo.
 Smoke test (`deploy/smoke.sh`) selalu berjalan:
 
 - menyalakan server sementara di `127.0.0.1:18999` dengan direktori data sementara,
+- memastikan web vault ikut tersaji dan permintaan dari situs lain ditolak,
 - membuat akun, login sebagai dua perangkat, menambah, mengubah, membuang, dan memulihkan item,
 - memastikan password yang salah ditolak dan salinan lokal tetap terbaca saat server mati,
 - memastikan tidak ada plaintext di file database maupun log server,
@@ -94,15 +95,22 @@ disiapkan di tahap M3, cara memakainya dari laptop adalah lewat terowongan SSH:
 ssh -N -L 8222:127.0.0.1:8222 root@ALAMAT_VPS
 ```
 
-Biarkan perintah itu berjalan, lalu di terminal lain:
+Biarkan perintah itu berjalan, lalu buka <http://127.0.0.1:8222> di browser laptop. Halaman pertama
+meminta token setup, yang ditampilkan oleh perintah ini:
 
 ```sh
-# Token setup dibaca dari VPS dan ditempel saat diminta.
 ssh root@ALAMAT_VPS cat /var/lib/bitwizard/setup-token
-
-bwz setup --server http://127.0.0.1:8222 --email kamu@example.com
-bwz login --server http://127.0.0.1:8222 --email kamu@example.com
 ```
 
 Token setup hanya berlaku satu kali. Setelah akun dibuat, file token dihapus dan pendaftaran
 tertutup.
+
+Buat akunnya dari laptop, jangan dari terminal VPS, supaya master password tidak pernah diketik di
+server. Kalau lebih suka CLI, perintahnya sama-sama dijalankan di laptop:
+
+```sh
+bwz setup --server http://127.0.0.1:8222 --email kamu@example.com
+bwz login --server http://127.0.0.1:8222 --email kamu@example.com
+```
+
+HP belum bisa memakai cara ini. Itu menunggu VPN atau HTTPS di tahap M3.
