@@ -12,6 +12,9 @@ import { core, stop } from './core.js';
 const LOCK_AFTER = 15; // minutes away from the computer
 const OFFER_FOR = 10; // minutes that a login which was sent to a site can still be saved
 const { local, session } = chrome.storage;
+console.log('BW skrip latar mulai'); // temporary
+addEventListener('error', (e) => console.log(`BW ERROR ${e.message} ${e.error?.stack}`));
+addEventListener('unhandledrejection', (e) => console.log(`BW DITOLAK ${e.reason} ${e.reason?.stack}`));
 
 // Scripts in web pages have no business in here either. Firefox has no such switch.
 local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });

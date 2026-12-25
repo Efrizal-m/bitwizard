@@ -69,8 +69,11 @@ test('loop', async ({ server }) => {
         await press('Escape');
       }
       console.log(`#${i} jejak: ${firefox.log.slice(mark).split('\n').filter((l) => /BW /.test(l)).map((l) => l.replace(/^.*?BW /, '')).join(' | ')}`);
+      if (!ready || (await typed())[1] === '') break;
     }
   } finally {
+    await pause(15_000); // does it come back by itself?
+    console.log(`LOG AKHIR\n${firefox.log.split('\n').filter((l) => !/nimbus|RemoteSettings|favicon|MIMEType/i.test(l)).slice(-90).map((l) => `= ${l.slice(0, 400)}`).join('\n')}`);
     await firefox.dispose();
   }
 });
