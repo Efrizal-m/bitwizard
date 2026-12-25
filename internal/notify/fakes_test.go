@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const botTokenForTests = "123456789:AAtestTESTtestTESTtestTESTtestTEST00"
+const botTokenForTests = "123456789:a-token-for_tests-only" // too short to be taken for one that has leaked
 
 // fakeTelegram answers like the Bot API, for one bot.
 type fakeTelegram struct {

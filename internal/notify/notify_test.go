@@ -164,7 +164,7 @@ func TestTelegramIsConnectedByOpeningTheBot(t *testing.T) {
 		return b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyTelegram, Token: token, Name: "x", ChatID: 7}, "Asia/Jakarta", b.by())
 	}
 	b.wantCode(connect("rahasia"), api.CodeTelegramToken)
-	b.wantCode(connect("123456789:AAwrongWRONGwrongWRONGwrongWRONGwrong"), api.CodeTelegramToken)
+	b.wantCode(connect("123456789:a-token-of-somebody-else"), api.CodeTelegramToken)
 	b.must(connect(" " + botTokenForTests + "\n"))
 	p := b.status().Pending
 	base, code, _ := strings.Cut(p.URL, "?start=")

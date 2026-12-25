@@ -28,7 +28,7 @@ class WebService {
   }
 }
 
-export const botToken = '123456789:AAcontohCONTOHcontohCONTOHcontoh_00';
+export const botToken = '123456789:contoh-token-untuk_tes'; // too short to be taken for one that has leaked
 
 export class FakeTelegram extends WebService {
   messages = []; // what the bot has written to the owner

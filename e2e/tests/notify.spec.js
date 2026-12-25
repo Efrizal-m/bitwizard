@@ -29,7 +29,7 @@ test('tells the owner about a sign-in, and about switching that off', async ({ p
   await server.restart({ BITWIZARD_TEST_TELEGRAM_URL: telegram.url });
   await createAccount(page, server);
   await openAccount(page, 'Notifikasi');
-  await connect(page, 'Telegram', { 'Token bot': '123456789:AAbukanbukanbukanbukanbukanbukan' }, 'Lanjutkan');
+  await connect(page, 'Telegram', { 'Token bot': '123456789:token-yang-tidak-dikenal' }, 'Lanjutkan');
   await expect(page.getByRole('alert')).toContainText('Telegram tidak mengenali token ini');
   await connect(page, 'Telegram', { 'Token bot': botToken }, 'Lanjutkan', 'salah salah salah');
   await expect(page.getByRole('alert')).toContainText('Master password salah');
