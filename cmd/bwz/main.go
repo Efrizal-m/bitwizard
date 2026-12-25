@@ -29,9 +29,12 @@ const usageText = `bwz - BitWizard command-line client
 
 Account
   setup      create the server's account   --server URL --email ADDR [--setup-token-file FILE]
-  login      sign this device in           --server URL --email ADDR [--device NAME]
+  login      sign this device in           --server URL --email ADDR [--device NAME] [--code CODE]
   logout     sign this device out
+  unlock     stop asking for the password  [--minutes N] [--raw]; run: eval "$(bwz unlock)"
+  lock       ask for the password again
   passwd     change the master password
+  2fa        two-factor sign-in            [status | enable | disable | codes] [--code CODE]
   sessions   list signed-in devices        [--revoke ID | --revoke-all]
   audit      show recent security events   [--limit N]
   status     show where this device is signed in
@@ -48,12 +51,22 @@ Vault
   generate   print a random password       [--length N] [--no-symbols] [--no-digits]
                                            [--words N] for a passphrase instead
 
+Files
+  import     add items from a file         FILE [--dry-run]
+             (Bitwarden JSON, Chrome, Edge, Firefox or Safari CSV, or an encrypted export)
+  export     write the vault to a file     [--out FILE] [--plain]
+  backup     show the server's backups     [--now] [--download FILE]
+  recover    set up a new server from a    FILE --server URL [--setup-token-file FILE]
+             backup, or test the backup    FILE --check
+
 REF is an item's name, its ID, or the first characters of its ID.
 
 Environment
-  BWZ_HOME          directory for this device's state (default: your config directory)/bwz
-  BWZ_PASSWORD      master password, for use without a terminal
-  BWZ_NEW_PASSWORD  new master password for passwd, for use without a terminal
+  BWZ_HOME           directory for this device's state (default: your config directory)/bwz
+  BWZ_SESSION        set by unlock
+  BWZ_PASSWORD       master password, for use without a terminal
+  BWZ_NEW_PASSWORD   new master password for passwd, for use without a terminal
+  BWZ_FILE_PASSWORD  password of an encrypted export, for use without a terminal
 `
 
 func main() {
@@ -70,13 +83,13 @@ func run(args []string) error {
 		fmt.Fprint(os.Stderr, usageText)
 		return errors.New("no command given")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := context.Background() // every request to the server has a time limit of its own
 	commands := map[string]func(context.Context, []string) error{
 		"setup": cmdSetup, "login": cmdLogin, "logout": cmdLogout, "passwd": cmdPasswd,
 		"sessions": cmdSessions, "audit": cmdAudit, "status": cmdStatus, "list": cmdList,
 		"get": cmdGet, "add": cmdAdd, "edit": cmdEdit, "rm": cmdRemove, "restore": cmdRestore,
-		"sync": cmdSync, "generate": cmdGenerate,
+		"sync": cmdSync, "generate": cmdGenerate, "unlock": cmdUnlock, "lock": cmdLock, "2fa": cmdTwoFactor,
+		"import": cmdImport, "export": cmdExport, "backup": cmdBackup, "recover": cmdRecover,
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -100,6 +113,8 @@ type listFlag []string
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
+var errNoRef = errors.New("which item? give its name or ID")
+
 // parse lets the item reference come before or after the flags.
 func parse(fs *flag.FlagSet, args []string, wantRef bool) (string, error) {
 	ref := ""
@@ -115,7 +130,7 @@ func parse(fs *flag.FlagSet, args []string, wantRef bool) (string, error) {
 		return "", fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if wantRef && ref == "" {
-		return "", errors.New("which item? give its name or ID")
+		return "", errNoRef
 	}
 	return ref, nil
 }
@@ -197,10 +212,23 @@ func newMasterPassword(envVar string) (string, error) {
 type session struct {
 	v        *client.Vault
 	path     string
-	password string
+	password string // empty if `bwz unlock` made asking unnecessary
 }
 
 func (s *session) save() error { return s.v.State.Save(s.path) }
+
+// masterPassword returns the master password for the operations that always need it.
+func (s *session) masterPassword() (string, error) {
+	if s.password != "" {
+		return s.password, nil
+	}
+	pw, err := masterPassword()
+	if err != nil {
+		return "", err
+	}
+	s.password = pw
+	return pw, s.v.CheckPassword(pw)
+}
 
 // open unlocks the saved vault and syncs it. Commands that only read may fall back
 // to the local copy when the server cannot be reached.
@@ -214,14 +242,17 @@ func open(ctx context.Context, needServer bool) (*session, error) {
 		return nil, err
 	}
 	v := client.Open(a, st)
-	pw, err := masterPassword()
-	if err != nil {
-		return nil, err
+	s := &session{v: v, path: path}
+	if !takeover(v, path) {
+		pw, err := masterPassword()
+		if err != nil {
+			return nil, err
+		}
+		if err := v.Unlock(pw); err != nil {
+			return nil, err
+		}
+		s.password = pw
 	}
-	if err := v.Unlock(pw); err != nil {
-		return nil, err
-	}
-	s := &session{v: v, path: path, password: pw}
 	switch _, err := v.Sync(ctx); {
 	case err == nil:
 		return s, s.save()
@@ -262,18 +293,9 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tok := *token
-	if *tokenFile != "" {
-		raw, err := os.ReadFile(*tokenFile)
-		if err != nil {
-			return err
-		}
-		tok = string(raw)
-	}
-	if strings.TrimSpace(tok) == "" {
-		if tok, err = readSecret("Setup token (from the server's data directory): "); err != nil {
-			return fmt.Errorf("%w; pass --setup-token-file", err)
-		}
+	tok, err := setupToken(*token, *tokenFile)
+	if err != nil {
+		return err
 	}
 	pw, err := newMasterPassword("BWZ_PASSWORD")
 	if err != nil {
@@ -294,6 +316,7 @@ func cmdLogin(ctx context.Context, args []string) error {
 	server := fs.String("server", "", "server URL")
 	email := fs.String("email", "", "account email")
 	device := fs.String("device", host, "name shown for this device in the session list")
+	code := fs.String("code", "", "two-factor code or recovery code, if the account needs one")
 	insecure := fs.Bool("insecure", false, "allow plain http to a non-loopback server")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
@@ -313,16 +336,24 @@ func cmdLogin(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// Signing in again replaces this device's session, so retire the old one first.
+	v, err := client.Login(ctx, a, *email, pw, *code, *device)
+	if client.IsCode(err, api.CodeTOTPRequired) {
+		typed, codeErr := readCode("", "Two-factor code, or a recovery code: ")
+		if codeErr != nil {
+			return codeErr
+		}
+		v, err = client.Login(ctx, a, *email, pw, typed, *device)
+	}
+	if err != nil {
+		return err
+	}
+	// Signing in again replaces this device's session, so retire the old one.
 	if old, err := client.LoadState(path); err == nil {
 		if oldAPI, err := client.NewAPI(old.Server, old.Insecure); err == nil {
 			client.Open(oldAPI, old).Logout(ctx)
 		}
 	}
-	v, err := client.Login(ctx, a, *email, pw, *device)
-	if err != nil {
-		return err
-	}
+	os.Remove(unlockedPath(path))
 	v.State.Insecure = *insecure
 	if _, err := v.Sync(ctx); err != nil {
 		return err
@@ -344,6 +375,7 @@ func cmdLogout(ctx context.Context, args []string) error {
 			fmt.Fprintln(os.Stderr, "bwz: could not revoke the session on the server:", err)
 		}
 	}
+	os.Remove(unlockedPath(path))
 	if err := os.Remove(path); err != nil {
 		return err
 	}
@@ -356,11 +388,15 @@ func cmdPasswd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	current, err := s.masterPassword()
+	if err != nil {
+		return err
+	}
 	next, err := newMasterPassword("BWZ_NEW_PASSWORD")
 	if err != nil {
 		return err
 	}
-	if err := s.v.ChangePassword(ctx, s.password, next); err != nil {
+	if err := s.v.ChangePassword(ctx, current, next); err != nil {
 		return err
 	}
 	if err := s.save(); err != nil {
@@ -391,6 +427,7 @@ func cmdSessions(ctx context.Context, args []string) error {
 			return err
 		}
 		os.Remove(path)
+		os.Remove(unlockedPath(path))
 		fmt.Println("Every device has been signed out, including this one.")
 		return nil
 	}

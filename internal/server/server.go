@@ -24,6 +24,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/backup"
+	"github.com/Efrizal-m/bitwizard/internal/keyring"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
@@ -49,7 +51,11 @@ const (
 
 // Config holds a Server's dependencies.
 type Config struct {
-	Store   *store.Store
+	Store *store.Store
+	// Ring encrypts the secrets that the server has to read back.
+	Ring *keyring.Ring
+	// Backup makes the server's backups. It shares Store and Ring.
+	Backup  *backup.Runner
 	Logger  *slog.Logger
 	Version string
 	// TrustProxy makes the server take the client address and scheme from
@@ -67,6 +73,8 @@ type Config struct {
 
 type Server struct {
 	st          *store.Store
+	ring        *keyring.Ring
+	backup      *backup.Runner
 	log         *slog.Logger
 	version     string
 	trustProxy  bool
@@ -82,9 +90,12 @@ type Server struct {
 // New prepares a server on top of an open store.
 func New(ctx context.Context, cfg Config) (*Server, error) {
 	s := &Server{
-		st: cfg.Store, log: cfg.Logger, version: cfg.Version, trustProxy: cfg.TrustProxy,
+		st: cfg.Store, ring: cfg.Ring, backup: cfg.Backup, log: cfg.Logger, version: cfg.Version, trustProxy: cfg.TrustProxy,
 		web: cfg.Web, crossOrigin: http.NewCrossOriginProtection(),
 		onSetupDone: cfg.OnSetupDone, now: cfg.Now, dummyHash: randomBytes(sha256.Size),
+	}
+	if s.ring == nil || s.backup == nil {
+		return nil, errors.New("server: Ring and Backup are required")
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
@@ -126,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET "+api.Prefix+"/status", s.handleStatus)
 	mux.HandleFunc("POST "+api.Prefix+"/setup", s.handleSetup)
+	mux.HandleFunc("POST "+api.Prefix+"/recover", s.handleRecover)
 	mux.HandleFunc("POST "+api.Prefix+"/auth/prelogin", s.handlePrelogin)
 	mux.HandleFunc("POST "+api.Prefix+"/auth/login", s.handleLogin)
 	mux.HandleFunc("POST "+api.Prefix+"/auth/logout", s.auth(s.handleLogout))
@@ -135,11 +147,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE "+api.Prefix+"/sessions/{id}", s.auth(s.handleRevokeSession))
 	mux.HandleFunc("GET "+api.Prefix+"/sync", s.auth(s.handleSync))
 	mux.HandleFunc("POST "+api.Prefix+"/items", s.auth(s.handleCreateItem))
+	mux.HandleFunc("POST "+api.Prefix+"/items/batch", s.auth(s.handleCreateItems))
 	mux.HandleFunc("PUT "+api.Prefix+"/items/{id}", s.auth(s.handleUpdateItem))
 	mux.HandleFunc("DELETE "+api.Prefix+"/items/{id}", s.auth(s.handleDeleteItem))
 	mux.HandleFunc("POST "+api.Prefix+"/items/{id}/restore", s.auth(s.handleRestoreItem))
 	mux.HandleFunc("POST "+api.Prefix+"/account/password", s.auth(s.handleChangePassword))
+	mux.HandleFunc("GET "+api.Prefix+"/two-factor", s.auth(s.handleTwoFactorStatus))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor", s.auth(s.handleEnableTwoFactor))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/disable", s.auth(s.handleDisableTwoFactor))
+	mux.HandleFunc("POST "+api.Prefix+"/two-factor/recovery-codes", s.auth(s.handleNewRecoveryCodes))
+	mux.HandleFunc("GET "+api.Prefix+"/backup", s.auth(s.handleBackupStatus))
+	mux.HandleFunc("POST "+api.Prefix+"/backup", s.auth(s.handleBackupNow))
+	mux.HandleFunc("PUT "+api.Prefix+"/backup/key", s.auth(s.handleSetBackupKey))
+	mux.HandleFunc("GET "+api.Prefix+"/backup/latest", s.auth(s.handleLatestBackup))
+	mux.HandleFunc("POST "+api.Prefix+"/backup/drive", s.auth(s.handleConnectDrive))
+	mux.HandleFunc("POST "+api.Prefix+"/backup/drive/disconnect", s.auth(s.handleDisconnectDrive))
 	mux.HandleFunc("GET "+api.Prefix+"/audit", s.auth(s.handleAudit))
+	mux.HandleFunc("POST "+api.Prefix+"/audit/exported", s.auth(s.handleExported))
 	if s.web != nil {
 		mux.Handle("GET /", s.web)
 	}
@@ -198,6 +222,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	w.wrote = true
 	return w.ResponseWriter.Write(b)
 }
+
+// Unwrap lets http.ResponseController reach the connection's deadlines.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -333,47 +360,64 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Status{Initialized: n > 0, Version: s.version})
 }
 
-func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	var req api.SetupRequest
-	if !decode(w, r, &req) {
-		return
-	}
-	ctx, ipKey := r.Context(), "setup:"+s.clientIP(r)
+// checkSetupToken lets only someone who can read the server's files create its account.
+func (s *Server) checkSetupToken(w http.ResponseWriter, r *http.Request, token string) bool {
+	ipKey := "setup:" + s.clientIP(r)
 	if s.throttled(w, ipKey) {
-		return
+		return false
 	}
-	want, err := s.st.GetMeta(ctx, metaSetupToken)
+	want, err := s.st.GetMeta(r.Context(), metaSetupToken)
 	if errors.Is(err, store.ErrNotFound) {
 		fail(w, http.StatusConflict, api.CodeInitialized, "this server already has an account")
-		return
+		return false
 	}
 	if err != nil {
 		s.internal(w, r, err)
-		return
+		return false
 	}
-	got := sha256.Sum256([]byte(req.SetupToken))
+	got := sha256.Sum256([]byte(token))
 	if subtle.ConstantTimeCompare(got[:], want) != 1 {
 		s.limiter.fail(ipKey)
 		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "invalid setup token")
+		return false
+	}
+	return true
+}
+
+// finishSetup makes the setup token useless once there is an account.
+func (s *Server) finishSetup(ctx context.Context) {
+	if err := s.st.DeleteMeta(ctx, metaSetupToken); err != nil {
+		s.log.Error("delete setup token", "err", err)
+	}
+	if s.onSetupDone != nil {
+		s.onSetupDone()
+	}
+}
+
+// validAccount checks the parts of an account that clients supply. secret is the
+// authentication key or its hash, which have the same size.
+func validAccount(userID string, kdf vaultcrypto.KDFParams, secret, wrappedVaultKey []byte) bool {
+	return vaultcrypto.ValidID(userID) && kdf.Validate() == nil &&
+		len(secret) == vaultcrypto.KeySize && len(wrappedVaultKey) == vaultcrypto.WrappedKeySize
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req api.SetupRequest
+	if !decode(w, r, &req) || !s.checkSetupToken(w, r, req.SetupToken) {
 		return
 	}
+	ctx := r.Context()
 	email, ok := normalizeEmail(req.Email)
-	switch {
-	case !ok:
+	if !ok {
 		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid email address")
 		return
-	case !vaultcrypto.ValidID(req.UserID):
-		fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid user ID")
-		return
-	case req.KDF.Validate() != nil:
-		fail(w, http.StatusBadRequest, api.CodeBadRequest, "KDF parameters outside the accepted range")
-		return
-	case len(req.AuthKey) != vaultcrypto.KeySize || len(req.WrappedVaultKey) != vaultcrypto.WrappedKeySize:
-		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed key material")
+	}
+	if !validAccount(req.UserID, req.KDF, req.AuthKey, req.WrappedVaultKey) {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed user ID, KDF parameters or key material")
 		return
 	}
 	now := s.now().UnixMilli()
-	err = s.st.CreateFirstUser(ctx, store.User{
+	err := s.st.CreateFirstUser(ctx, store.User{
 		ID: req.UserID, Email: email, KDF: req.KDF, AuthHash: vaultcrypto.AuthHash(req.AuthKey),
 		WrappedVaultKey: req.WrappedVaultKey, CreatedAt: now,
 	})
@@ -385,12 +429,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	if err := s.st.DeleteMeta(ctx, metaSetupToken); err != nil {
-		s.log.Error("delete setup token", "err", err)
-	}
-	if s.onSetupDone != nil {
-		s.onSetupDone()
-	}
+	s.finishSetup(ctx)
 	s.audit(r, req.UserID, "account_created", "")
 	w.WriteHeader(http.StatusCreated)
 }
@@ -454,6 +493,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "invalid email or master password")
 		return
 	}
+	if user.TOTPSecret != nil {
+		if req.Code == "" {
+			fail(w, http.StatusUnauthorized, api.CodeTOTPRequired, "this account also needs a two-factor code")
+			return
+		}
+		ok, err := s.checkCode(ctx, r, user, req.Code)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if !ok {
+			s.limiter.fail(ipKey)
+			s.limiter.fail(acctKey)
+			s.audit(r, userID, "two_factor_failed", "")
+			fail(w, http.StatusUnauthorized, api.CodeTOTPInvalid, "wrong code, or one that was used before")
+			return
+		}
+	}
+	// Only now: a right password must not clear the count of wrong codes.
 	s.limiter.reset(ipKey)
 	s.limiter.reset(acctKey)
 
@@ -563,7 +621,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, a authed) {
 		s.internal(w, r, err)
 		return
 	}
-	out := api.SyncResponse{LatestRev: latest, Items: make([]api.Item, 0, len(items))}
+	out := api.SyncResponse{LatestRev: latest, Items: make([]api.Item, 0, len(items)), BackupKeyNeeded: a.user.BackupKey == nil}
 	for i := range items {
 		out.Items = append(out.Items, toAPIItem(&items[i]))
 	}
@@ -585,6 +643,38 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request, a auth
 		return
 	}
 	writeJSON(w, http.StatusCreated, toAPIItem(it))
+}
+
+// handleCreateItems creates many items at once, as an import does.
+func (s *Server) handleCreateItems(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.CreateItemsRequest
+	if !decodeBulk(w, r, &req) {
+		return
+	}
+	if len(req.Items) == 0 || len(req.Items) > api.MaxBatchItems {
+		fail(w, http.StatusBadRequest, api.CodeBadRequest, fmt.Sprintf("a batch holds 1 to %d items", api.MaxBatchItems))
+		return
+	}
+	batch := make([]store.NewItem, len(req.Items))
+	for i, x := range req.Items {
+		if !vaultcrypto.ValidID(x.ID) || !validBlob(x.Blob) {
+			fail(w, http.StatusBadRequest, api.CodeBadRequest, "invalid item ID or ciphertext size")
+			return
+		}
+		batch[i] = store.NewItem{ID: x.ID, Blob: x.Blob}
+	}
+	made, err := s.st.CreateItems(r.Context(), a.user.ID, batch, s.now().UnixMilli())
+	if err != nil {
+		s.itemError(w, r, nil, err)
+		return
+	}
+	out := api.CreateItemsResponse{Items: make([]api.Item, len(made))}
+	for i := range made {
+		out.Items[i] = toAPIItem(&made[i])
+		out.Items[i].Blob = nil // the client has it
+	}
+	s.audit(r, a.user.ID, "items_imported", strconv.Itoa(len(made)))
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request, a authed) {
@@ -636,34 +726,67 @@ func (s *Server) handleRestoreItem(w http.ResponseWriter, r *http.Request, a aut
 	writeJSON(w, http.StatusOK, toAPIItem(it))
 }
 
+func confirmKey(userID string) string { return "password:" + userID }
+
+// confirm checks the master password again before a sensitive change. A session alone,
+// such as one left open on a borrowed computer, must not be enough for it.
+func (s *Server) confirm(w http.ResponseWriter, r *http.Request, a authed, authKey []byte) bool {
+	key := confirmKey(a.user.ID)
+	if s.throttled(w, key) {
+		return false
+	}
+	if subtle.ConstantTimeCompare(vaultcrypto.AuthHash(authKey), a.user.AuthHash) != 1 {
+		s.limiter.fail(key)
+		s.audit(r, a.user.ID, "confirmation_failed", "")
+		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "the master password is wrong")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, a authed) {
 	var req api.ChangePasswordRequest
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !s.confirm(w, r, a, req.CurrentAuthKey) {
 		return
 	}
-	key := "password:" + a.user.ID
-	if s.throttled(w, key) {
-		return
-	}
-	// A session token alone must not be enough to replace the credentials.
-	if subtle.ConstantTimeCompare(vaultcrypto.AuthHash(req.CurrentAuthKey), a.user.AuthHash) != 1 {
-		s.limiter.fail(key)
-		s.audit(r, a.user.ID, "password_change_failed", "")
-		fail(w, http.StatusUnauthorized, api.CodeUnauthorized, "current master password is wrong")
-		return
-	}
-	if req.KDF.Validate() != nil || len(req.AuthKey) != vaultcrypto.KeySize || len(req.WrappedVaultKey) != vaultcrypto.WrappedKeySize {
+	if !validAccount(a.user.ID, req.KDF, req.AuthKey, req.WrappedVaultKey) {
 		fail(w, http.StatusBadRequest, api.CodeBadRequest, "malformed key material or KDF parameters")
 		return
 	}
+	// The old backup key goes with the old password. A client that does not know about
+	// backups leaves the new one out; then the next one that does will supply it.
+	var backupKey []byte
+	if len(req.BackupKey) > 0 {
+		var ok bool
+		if backupKey, ok = s.sealBackupKey(w, r, a.user.ID, req.BackupKey); !ok {
+			return
+		}
+	}
 	err := s.st.UpdateCredentials(r.Context(), a.user.ID, req.KDF, vaultcrypto.AuthHash(req.AuthKey),
-		req.WrappedVaultKey, s.now().UnixMilli(), a.session.ID)
+		req.WrappedVaultKey, backupKey, s.now().UnixMilli(), a.session.ID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	s.limiter.reset(key)
+	s.limiter.reset(confirmKey(a.user.ID))
 	s.audit(r, a.user.ID, "password_changed", "")
+	if backupKey != nil {
+		s.backup.Soon()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleExported notes an export in the audit log.
+func (s *Server) handleExported(w http.ResponseWriter, r *http.Request, a authed) {
+	var req api.ExportedRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	detail := "unencrypted"
+	if req.Encrypted {
+		detail = "encrypted"
+	}
+	s.audit(r, a.user.ID, "vault_exported", detail)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -778,7 +901,20 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 
 // decode reads a bounded JSON body into v and answers 400 if it cannot.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, api.MaxRequestSize)
+	return decodeUpTo(w, r, v, api.MaxRequestSize)
+}
+
+// decodeBulk is decode for the few requests that carry a whole vault. They may be larger
+// and take longer to arrive.
+func decodeBulk(w http.ResponseWriter, r *http.Request, v any) bool {
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Now().Add(slowRequest))
+	rc.SetWriteDeadline(time.Now().Add(slowRequest))
+	return decodeUpTo(w, r, v, api.MaxBulkSize)
+}
+
+func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

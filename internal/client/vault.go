@@ -82,10 +82,13 @@ func Setup(ctx context.Context, a *API, email, password, setupToken string) erro
 		return err
 	}
 	return a.do(ctx, methodPost, api.Prefix+"/setup", api.SetupRequest{
-		SetupToken: strings.TrimSpace(setupToken), UserID: userID, Email: email,
+		SetupToken: trimToken(setupToken), UserID: userID, Email: email,
 		KDF: kdf, AuthKey: keys.Auth, WrappedVaultKey: wrapped,
 	}, nil)
 }
+
+// trimToken removes the line end that comes along when a token is copied from its file.
+func trimToken(token string) string { return strings.TrimSpace(token) }
 
 // Vault is a logged-in client: a server connection, the local state, and, while
 // unlocked, the vault key.
@@ -93,10 +96,14 @@ type Vault struct {
 	API   *API
 	State *State
 	key   []byte
+	// fresh holds the keys derived when the vault was opened, until the next sync has
+	// told whether the server needs the one for backups.
+	fresh *vaultcrypto.MasterKeys
 }
 
-// Login authenticates and returns an unlocked vault with an empty local cache.
-func Login(ctx context.Context, a *API, email, password, device string) (*Vault, error) {
+// Login authenticates and returns an unlocked vault with an empty local cache. If the
+// server answers api.CodeTOTPRequired, try again with a two-factor or recovery code.
+func Login(ctx context.Context, a *API, email, password, code, device string) (*Vault, error) {
 	var pre api.PreloginResponse
 	if err := a.do(ctx, methodPost, api.Prefix+"/auth/prelogin", api.PreloginRequest{Email: email}, &pre); err != nil {
 		return nil, err
@@ -107,20 +114,21 @@ func Login(ctx context.Context, a *API, email, password, device string) (*Vault,
 	if err != nil {
 		return nil, fmt.Errorf("refusing the key-derivation parameters sent by the server: %w", err)
 	}
-	defer keys.Zero()
 	var res api.LoginResponse
 	err = a.do(ctx, methodPost, api.Prefix+"/auth/login", api.LoginRequest{
-		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: webSession,
+		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: webSession, Code: strings.TrimSpace(code),
 	}, &res)
 	if err != nil {
+		keys.Zero()
 		return nil, err
 	}
 	vaultKey, err := vaultcrypto.UnwrapVaultKey(keys.KEK, res.WrappedVaultKey, res.UserID)
 	if err != nil {
+		keys.Zero()
 		return nil, fmt.Errorf("the server accepted the login but returned a vault key this password cannot open: %w", err)
 	}
 	a.Token = res.SessionToken
-	return &Vault{API: a, key: vaultKey, State: &State{
+	return &Vault{API: a, key: vaultKey, fresh: keys, State: &State{
 		Server: a.BaseURL, Email: strings.ToLower(strings.TrimSpace(email)), UserID: res.UserID,
 		SessionToken: res.SessionToken, SessionID: res.SessionID, KDF: pre.KDF,
 		WrappedVaultKey: res.WrappedVaultKey, Items: map[string]api.Item{},
@@ -151,26 +159,55 @@ func Open(a *API, st *State) *Vault {
 // Unlock derives the keys from the master password and opens the vault key. It needs
 // no network, so a cached vault can be read while the server is down.
 func (v *Vault) Unlock(password string) error {
-	keys, err := vaultcrypto.DeriveMasterKeys([]byte(password), v.State.KDF)
+	keys, vaultKey, err := v.derive(password)
 	if err != nil {
 		return err
 	}
-	defer keys.Zero()
-	key, err := vaultcrypto.UnwrapVaultKey(keys.KEK, v.State.WrappedVaultKey, v.State.UserID)
-	if errors.Is(err, vaultcrypto.ErrDecrypt) {
-		return ErrWrongPassword
-	}
-	if err != nil {
-		return err
-	}
-	v.key = key
+	v.key, v.fresh = vaultKey, keys
 	return nil
 }
 
-// Lock forgets the vault key.
+// derive turns the master password into its keys and proves with the vault key that it is
+// the right one, without asking the server.
+func (v *Vault) derive(password string) (*vaultcrypto.MasterKeys, []byte, error) {
+	keys, err := vaultcrypto.DeriveMasterKeys([]byte(password), v.State.KDF)
+	if err != nil {
+		return nil, nil, err
+	}
+	vaultKey, err := vaultcrypto.UnwrapVaultKey(keys.KEK, v.State.WrappedVaultKey, v.State.UserID)
+	if errors.Is(err, vaultcrypto.ErrDecrypt) {
+		err = ErrWrongPassword
+	}
+	if err != nil {
+		keys.Zero()
+		return nil, nil, err
+	}
+	return keys, vaultKey, nil
+}
+
+// confirm returns the authentication key for a request that needs the master password
+// again, or ErrWrongPassword.
+func (v *Vault) confirm(password string) ([]byte, error) {
+	keys, vaultKey, err := v.derive(password)
+	if err != nil {
+		return nil, err
+	}
+	vaultcrypto.Zero(vaultKey)
+	return keys.Auth, nil
+}
+
+// Lock forgets the keys.
 func (v *Vault) Lock() {
 	vaultcrypto.Zero(v.key)
 	v.key = nil
+	v.forgetFresh()
+}
+
+func (v *Vault) forgetFresh() {
+	if v.fresh != nil {
+		v.fresh.Zero()
+		v.fresh = nil
+	}
 }
 
 // Sync pulls every change since the last sync into the local cache and reports how
@@ -192,7 +229,24 @@ func (v *Vault) Sync(ctx context.Context) (int, error) {
 		v.merge(it)
 	}
 	v.State.LastRev = res.LatestRev
+	v.supplyBackupKey(ctx, res.BackupKeyNeeded)
 	return len(res.Items), nil
+}
+
+// supplyBackupKey hands the server the key for its backups if it has none for the current
+// master password. A failure is not worth failing a sync for: the server goes on asking,
+// and says in its backup status that it is waiting.
+func (v *Vault) supplyBackupKey(ctx context.Context, needed bool) {
+	if v.fresh == nil {
+		return
+	}
+	if needed {
+		err := v.API.do(ctx, methodPut, api.Prefix+"/backup/key", api.BackupKeyRequest{AuthKey: v.fresh.Auth, BackupKey: v.fresh.Backup}, nil)
+		if IsUnreachable(err) {
+			return // keep the keys for the next sync
+		}
+	}
+	v.forgetFresh()
 }
 
 func (v *Vault) fetch(ctx context.Context, since int64) (*api.SyncResponse, error) {
@@ -409,14 +463,11 @@ func (v *Vault) ChangePassword(ctx context.Context, current, next string) error 
 	if v.key == nil {
 		return ErrLocked
 	}
-	old, err := vaultcrypto.DeriveMasterKeys([]byte(current), v.State.KDF)
+	proof, err := v.confirm(current)
 	if err != nil {
 		return err
 	}
-	defer old.Zero()
-	if _, err := vaultcrypto.UnwrapVaultKey(old.KEK, v.State.WrappedVaultKey, v.State.UserID); err != nil {
-		return ErrWrongPassword
-	}
+	defer vaultcrypto.Zero(proof)
 	kdf := newKDF()
 	fresh, err := vaultcrypto.DeriveMasterKeys([]byte(next), kdf)
 	if err != nil {
@@ -428,12 +479,13 @@ func (v *Vault) ChangePassword(ctx context.Context, current, next string) error 
 		return err
 	}
 	err = v.API.do(ctx, methodPost, api.Prefix+"/account/password", api.ChangePasswordRequest{
-		CurrentAuthKey: old.Auth, KDF: kdf, AuthKey: fresh.Auth, WrappedVaultKey: wrapped,
+		CurrentAuthKey: proof, KDF: kdf, AuthKey: fresh.Auth, WrappedVaultKey: wrapped, BackupKey: fresh.Backup,
 	}, nil)
 	if err != nil {
 		return err
 	}
 	v.State.KDF, v.State.WrappedVaultKey = kdf, wrapped
+	v.forgetFresh() // those keys belong to the old password
 	return nil
 }
 
@@ -444,4 +496,25 @@ func (v *Vault) Logout(ctx context.Context) error {
 		return nil // already revoked or expired
 	}
 	return err
+}
+
+const labelSession = "bitwizard/v1/cli-session"
+
+// Handover returns the vault key encrypted with a key that the caller keeps elsewhere, so
+// that a later process can open the vault without the master password.
+func (v *Vault) Handover(sessionKey []byte) ([]byte, error) {
+	if v.key == nil {
+		return nil, ErrLocked
+	}
+	return vaultcrypto.Seal(sessionKey, v.key, []byte(labelSession+"\x00"+v.State.UserID))
+}
+
+// Takeover opens the vault with what Handover returned.
+func (v *Vault) Takeover(sessionKey, sealed []byte) error {
+	key, err := vaultcrypto.Open(sessionKey, sealed, []byte(labelSession+"\x00"+v.State.UserID))
+	if err != nil {
+		return err
+	}
+	v.key = key
+	return nil
 }

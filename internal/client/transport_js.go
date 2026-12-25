@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"syscall/js"
+	"time"
 )
 
 // webSession asks the server to keep the session token in an HttpOnly cookie, out of
 // reach of page scripts and of this module.
 const webSession = true
-
-const requestTimeoutMS = 30_000
 
 // API sends requests to the origin the page was loaded from. The browser attaches the
 // session cookie by itself, so Token stays empty.
@@ -25,13 +24,13 @@ func NewBrowserAPI() *API {
 	return &API{BaseURL: js.Global().Get("location").Get("origin").String()}
 }
 
-func (a *API) do(ctx context.Context, method, path string, in, out any) error {
+func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	opts := map[string]any{
 		"method": method, "credentials": "same-origin", "cache": "no-store", "redirect": "error",
-		"signal": js.Global().Get("AbortSignal").Call("timeout", requestTimeoutMS),
+		"signal": js.Global().Get("AbortSignal").Call("timeout", limit.Milliseconds()),
 	}
 	if in != nil {
 		raw, err := json.Marshal(in)

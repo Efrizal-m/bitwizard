@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
@@ -221,14 +222,15 @@ func TestSessionsAndCredentialChange(t *testing.T) {
 
 	// Changing credentials keeps the caller's session and drops the rest.
 	kdf := vaultcrypto.NewKDFParams()
-	if err := s.UpdateCredentials(ctx, u.ID, kdf, []byte("new-hash"), []byte("new-wrapped"), 300, "a"); err != nil {
+	if err := s.UpdateCredentials(ctx, u.ID, kdf, []byte("new-hash"), []byte("new-wrapped"), []byte("new-backup"), 300, "a"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SessionByTokenHash(ctx, b.TokenHash, 100); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other session survived a credential change: %v", err)
 	}
 	got, _ := s.UserByID(ctx, u.ID)
-	if string(got.AuthHash) != "new-hash" || string(got.WrappedVaultKey) != "new-wrapped" || !bytes.Equal(got.KDF.Salt, kdf.Salt) || got.UpdatedAt != 300 {
+	if string(got.AuthHash) != "new-hash" || string(got.WrappedVaultKey) != "new-wrapped" || string(got.BackupKey) != "new-backup" ||
+		!bytes.Equal(got.KDF.Salt, kdf.Salt) || got.UpdatedAt != 300 {
 		t.Fatalf("credentials not replaced: %+v", got)
 	}
 
@@ -259,5 +261,229 @@ func TestAudit(t *testing.T) {
 	}
 	if left, _ := s.ListAudit(ctx, u.ID, 10); len(left) != 1 || left[0].Type != "password_changed" {
 		t.Fatalf("after pruning: %+v", left)
+	}
+}
+
+func TestCreateItemsIsAllOrNothing(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	if _, err := s.CreateItem(ctx, u.ID, "taken", []byte("x"), 5); err != nil {
+		t.Fatal(err)
+	}
+	batch := []NewItem{{"one", []byte("1")}, {"two", []byte("2")}, {"taken", []byte("3")}}
+	if _, err := s.CreateItems(ctx, u.ID, batch, 6); !errors.Is(err, ErrExists) {
+		t.Fatalf("batch with a taken ID: %v", err)
+	}
+	if items, latest, _ := s.ItemsSince(ctx, u.ID, 0); len(items) != 1 || latest != 1 {
+		t.Fatalf("a failed batch left %d items at revision %d", len(items), latest)
+	}
+	made, err := s.CreateItems(ctx, u.ID, batch[:2], 7)
+	if err != nil || len(made) != 2 || made[0].Rev != 2 || made[1].Rev != 3 {
+		t.Fatalf("batch = %+v, %v", made, err)
+	}
+	if items, latest, _ := s.ItemsSince(ctx, u.ID, 1); len(items) != 2 || latest != 3 || string(items[1].Blob) != "2" {
+		t.Fatalf("after the batch: %+v at revision %d", items, latest)
+	}
+}
+
+func TestTwoFactorState(t *testing.T) {
+	s := open(t)
+	u := addUser(t, s)
+	codes := func(names ...string) (out [][]byte) {
+		for _, n := range names {
+			out = append(out, []byte(n))
+		}
+		return
+	}
+	left := func() int {
+		n, err := s.CountRecoveryCodes(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := s.EnableTOTP(ctx, u.ID, []byte("sealed"), 100, codes("a", "b", "c"), 7); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.UserByID(ctx, u.ID); string(got.TOTPSecret) != "sealed" || got.TOTPLastStep != 100 || got.UpdatedAt != 7 || left() != 3 {
+		t.Fatalf("after enabling: %+v, %d codes", got, left())
+	}
+
+	// The code used for enabling is spent, and so is everything before a used code.
+	for _, tc := range []struct {
+		step int64
+		want bool
+	}{{100, false}, {99, false}, {102, true}, {102, false}, {101, false}, {103, true}} {
+		if ok, err := s.UseTOTPStep(ctx, u.ID, tc.step); err != nil || ok != tc.want {
+			t.Errorf("step %d accepted = %v, %v; want %v", tc.step, ok, err, tc.want)
+		}
+	}
+
+	for _, want := range []bool{true, false} {
+		if ok, err := s.UseRecoveryCode(ctx, u.ID, []byte("b"), 8); err != nil || ok != want {
+			t.Errorf("recovery code accepted = %v, %v; want %v", ok, err, want)
+		}
+	}
+	if ok, _ := s.UseRecoveryCode(ctx, u.ID, []byte("unknown"), 8); ok || left() != 2 {
+		t.Errorf("unknown code accepted = %v, %d left", ok, left())
+	}
+	if err := s.ReplaceRecoveryCodes(ctx, u.ID, codes("d", "e"), 9); err != nil || left() != 2 {
+		t.Fatalf("replace: %v, %d left", err, left())
+	}
+	if ok, _ := s.UseRecoveryCode(ctx, u.ID, []byte("a"), 9); ok {
+		t.Error("a code from the old set still works")
+	}
+	if err := s.DisableTOTP(ctx, u.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.UserByID(ctx, u.ID); got.TOTPSecret != nil || got.TOTPLastStep != 0 || left() != 0 {
+		t.Fatalf("after disabling: %+v, %d codes", got, left())
+	}
+}
+
+// dump returns every row of a table as column/value maps, and the column names.
+func dump(t *testing.T, s *Store, table string) (out []map[string]any, columns []string) {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT * FROM ` + table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, _ = rows.Columns()
+	for rows.Next() {
+		values := make([]any, len(columns))
+		ptrs := make([]any, len(columns))
+		for i := range values {
+			ptrs[i] = &values[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		row := map[string]any{}
+		for i, c := range columns {
+			row[c] = values[i]
+		}
+		out = append(out, row)
+	}
+	return out, columns
+}
+
+// A column that a backup forgets would only be noticed on the day the backup is needed.
+// This test fills every column of every table that a snapshot covers, and fails when a
+// table or column is added without deciding what a snapshot does with it.
+func TestSnapshotCarriesEveryColumn(t *testing.T) {
+	leftOut := map[string]string{
+		"meta":            "belongs to one installation",
+		"sessions":        "every device signs in again",
+		"sqlite_sequence": "internal",
+		"items.purged_at": "erased items are not kept",
+		"audit_events.id": "numbered anew",
+	}
+	old := open(t)
+	deleted := int64(44)
+	u := User{ID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(), AuthHash: []byte("auth"),
+		WrappedVaultKey: []byte("wrapped"), CreatedAt: 11}
+	for _, err := range []error{
+		old.CreateFirstUser(ctx, u),
+		old.SetBackupKey(ctx, u.ID, []byte("backup")),
+		old.EnableTOTP(ctx, u.ID, []byte("totp"), 33, [][]byte{[]byte("spent"), []byte("unused")}, 22),
+		old.AddAudit(ctx, AuditEvent{UserID: u.ID, Type: "login", At: 55, IP: "::1", UserAgent: "test", Detail: "laptop"}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := old.UseRecoveryCode(ctx, u.ID, []byte("spent"), 66); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := old.CreateItems(ctx, u.ID, []NewItem{{"kept", []byte("blob")}, {"trashed", []byte("old")}, {"erased", []byte("gone")}}, 40); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.TrashItem(ctx, u.ID, "trashed", 2, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.PurgeItem(ctx, u.ID, "erased", 3, deleted); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := old.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := open(t)
+	if _, err := fresh.Snapshot(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("snapshot of an empty database: %v", err)
+	}
+	if err := fresh.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.Restore(ctx, snap); !errors.Is(err, ErrInitialized) {
+		t.Fatalf("restore over an existing account: %v", err)
+	}
+
+	tables, _ := dump(t, old, "sqlite_master")
+	for _, row := range tables {
+		name := row["name"].(string)
+		if row["type"] != "table" || leftOut[name] != "" {
+			continue
+		}
+		before, columns := dump(t, old, name)
+		after, _ := dump(t, fresh, name)
+		for _, column := range columns {
+			if leftOut[name+"."+column] != "" {
+				continue
+			}
+			filled := false
+			for _, r := range before {
+				filled = filled || (r[column] != nil && r[column] != int64(0))
+			}
+			if !filled {
+				t.Errorf("%s.%s is empty in this test; give it a value so that its way through a snapshot is checked", name, column)
+			}
+		}
+		kept := before[:0:0]
+		for _, r := range before {
+			if r["purged_at"] == nil {
+				kept = append(kept, r)
+			}
+		}
+		if !reflect.DeepEqual(kept, after) {
+			t.Errorf("%s changed on its way through a snapshot:\nbefore %v\nafter  %v", name, kept, after)
+		}
+	}
+}
+
+// Databases made by the first release have to open unchanged with this one.
+func TestUpgradeFromTheFirstSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.db")
+	all := migrations
+	migrations = all[:1]
+	s, err := Open(path)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := vaultcrypto.NewID()
+	for _, stmt := range []string{
+		`INSERT INTO users VALUES ('` + id + `', 'budi@example.com', 'argon2id', 65536, 3, 4, x'0102', x'03', x'04', 7, 1, 2)`,
+		`INSERT INTO items VALUES ('` + id + `', 'item', 7, x'05', 1, 2, NULL, NULL)`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	u, err := s.UserByEmail(ctx, "budi@example.com")
+	if err != nil || u.Rev != 7 || u.TOTPSecret != nil || u.TOTPLastStep != 0 || u.BackupKey != nil {
+		t.Fatalf("user after the upgrade: %+v, %v", u, err)
+	}
+	if items, latest, err := s.ItemsSince(ctx, id, 0); err != nil || len(items) != 1 || latest != 7 {
+		t.Fatalf("items after the upgrade: %+v at %d, %v", items, latest, err)
 	}
 }

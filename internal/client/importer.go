@@ -1,0 +1,582 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Efrizal-m/bitwizard/internal/api"
+	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+)
+
+// Import is a file from another password manager, read and compared with the vault. It is
+// plaintext and stays on this device; Vault.Import encrypts it before anything is sent.
+type Import struct {
+	// Source is where the file comes from: SourceBitwarden and so on.
+	Source string `json:"source"`
+	// Items are the ones that will be added.
+	Items []ItemData `json:"-"`
+	// Logins and Notes count them.
+	Logins int `json:"logins"`
+	Notes  int `json:"notes"`
+	// Converted counts the notes among them that were a card, an identity or something
+	// else BitWizard has no form for. Their contents became fields.
+	Converted int `json:"converted"`
+	// Duplicates counts the items left out because the same one is in the vault, or
+	// earlier in the file.
+	Duplicates int `json:"duplicates"`
+	// TooLarge names the items left out because they exceed the size limit.
+	TooLarge []string `json:"too_large"`
+	// Passkeys names the logins whose passkeys stay behind. BitWizard cannot use them.
+	Passkeys []string `json:"passkeys"`
+	// Histories counts the logins whose former passwords stay behind.
+	Histories int `json:"histories"`
+}
+
+const (
+	SourceBitwizard = "bitwizard"
+	SourceBitwarden = "bitwarden"
+	SourceChrome    = "chrome" // and the browsers built on it
+	SourceFirefox   = "firefox"
+	SourceSafari    = "safari"
+)
+
+const (
+	unnamed = "Tanpa nama"
+	// maxBatchBytes keeps the ciphertext of a batch well below api.MaxBulkSize, base64
+	// and all.
+	maxBatchBytes = 40 << 20
+)
+
+// ReadImport reads a file and works out what importing it would add. password is only
+// needed for BitWizard's own encrypted exports.
+func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
+	if v.key == nil {
+		return nil, ErrLocked
+	}
+	im, err := parseImport(data, password)
+	if err != nil {
+		return nil, err
+	}
+	if len(im.Items) == 0 {
+		return nil, fileError(FileEmpty, "there are no items in this file")
+	}
+	// Items in the trash do not count: whoever imports an item again wants it back.
+	existing, _ := v.Entries(false)
+	seen := map[string]bool{}
+	for _, e := range existing {
+		seen[fingerprint(e.ItemData)] = true
+	}
+	items := im.Items
+	im.Items = nil
+	for _, d := range items {
+		tidy(&d)
+		fp := fingerprint(d)
+		doc, _ := json.Marshal(d)
+		switch {
+		case seen[fp]:
+			im.Duplicates++
+			continue
+		case len(doc) > maxDocSize-64: // the version number is still to come
+			im.TooLarge = append(im.TooLarge, d.Name)
+			continue
+		case d.Type == TypeNote:
+			im.Notes++
+		default:
+			im.Logins++
+		}
+		seen[fp] = true
+		im.Items = append(im.Items, d)
+	}
+	return im, nil
+}
+
+// Import encrypts the items and stores them on the server. A batch is stored completely
+// or not at all, and all but huge imports fit into one. It returns how many items were
+// stored; after a failure, importing the same file again continues where it stopped.
+func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
+	done := 0
+	for done < len(im.Items) {
+		var req api.CreateItemsRequest
+		for size := 0; done+len(req.Items) < len(im.Items) && len(req.Items) < api.MaxBatchItems; {
+			id := vaultcrypto.NewID()
+			blob, err := v.encrypt(id, im.Items[done+len(req.Items)])
+			if err != nil {
+				return done, err
+			}
+			if size += len(blob); size > maxBatchBytes && len(req.Items) > 0 {
+				break
+			}
+			req.Items = append(req.Items, api.CreateItemRequest{ID: id, Blob: blob})
+		}
+		var res api.CreateItemsResponse
+		if err := v.API.doSlow(ctx, methodPost, api.Prefix+"/items/batch", req, &res); err != nil {
+			return done, err
+		}
+		if len(res.Items) != len(req.Items) {
+			return done, errors.New("the server confirmed a different number of items than were sent")
+		}
+		for i, it := range res.Items {
+			it.ID, it.Blob = req.Items[i].ID, req.Items[i].Blob
+			v.merge(it)
+		}
+		done += len(req.Items)
+	}
+	return done, nil
+}
+
+// fingerprint identifies an item by what it says. Tags and the favourite mark are left
+// out, because people change those after an import.
+func fingerprint(d ItemData) string {
+	d.V, d.Tags, d.Favorite = 0, nil, false
+	doc, _ := json.Marshal(d)
+	return string(doc)
+}
+
+// tidy brings an item into the shape that the item form produces.
+func tidy(d *ItemData) {
+	d.Name = strings.TrimSpace(d.Name)
+	if d.Name == "" {
+		d.Name = nameFor(*d)
+	}
+	if d.Type == "" {
+		d.Type = TypeLogin
+	}
+	d.URIs = slices.DeleteFunc(slices.Clone(d.URIs), func(u string) bool { return strings.TrimSpace(u) == "" })
+	var tags []string
+	for _, t := range d.Tags {
+		// The form separates tags with commas and shows them with a # in front.
+		t = strings.TrimLeft(strings.Join(strings.Fields(strings.ReplaceAll(t, ",", " ")), " "), "# ")
+		if t != "" && !slices.Contains(tags, t) {
+			tags = append(tags, t)
+		}
+	}
+	d.Tags = tags
+	if len(d.URIs) == 0 {
+		d.URIs = nil
+	}
+	if len(d.Fields) == 0 {
+		d.Fields = nil
+	}
+}
+
+func nameFor(d ItemData) string {
+	for _, u := range d.URIs {
+		if host := hostOf(u); host != "" {
+			return host
+		}
+	}
+	if d.Username != "" {
+		return d.Username
+	}
+	return unnamed
+}
+
+func hostOf(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(u.Hostname(), "www.")
+}
+
+// ---- formats ----
+
+func parseImport(data []byte, password string) (*Import, error) {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	f, err := vaultcrypto.ParseFile(data)
+	switch {
+	case err == nil:
+		return parseExport(f, password)
+	case !errors.Is(err, vaultcrypto.ErrNotSealedFile):
+		return nil, &FileError{Code: FileDamaged, Err: err}
+	case !utf8.Valid(data):
+		return nil, fileError(FileUnknown, "this is not a text file")
+	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
+		return parseBitwarden(data)
+	}
+	return parseCSV(data)
+}
+
+// exportDoc is the content of BitWizard's encrypted export.
+type exportDoc struct {
+	Version int          `json:"version"`
+	Email   string       `json:"email"`
+	Items   []exportItem `json:"items"`
+}
+
+type exportItem struct {
+	ItemData
+	CreatedAt int64 `json:"created_at"`
+	UpdatedAt int64 `json:"updated_at"`
+}
+
+const exportVersion = 1
+
+func parseExport(f *vaultcrypto.SealedFile, password string) (*Import, error) {
+	if f.Format != vaultcrypto.FileExport {
+		return nil, fileError(FileIsBackup, "this is a server backup; it is for setting up a new server")
+	}
+	if password == "" {
+		return nil, fileError(FileNeedsPassword, "this export is encrypted; give the password it was made with")
+	}
+	doc, err := f.Open([]byte(password))
+	if errors.Is(err, vaultcrypto.ErrDecrypt) {
+		return nil, ErrWrongPassword
+	}
+	if err != nil {
+		return nil, &FileError{Code: FileDamaged, Err: err}
+	}
+	var in exportDoc
+	if err := json.Unmarshal(doc, &in); err != nil {
+		return nil, &FileError{Code: FileDamaged, Err: err}
+	}
+	if in.Version != exportVersion {
+		return nil, fileError(FileDamaged, "the export has version %d, and this program reads version %d", in.Version, exportVersion)
+	}
+	im := &Import{Source: SourceBitwizard}
+	for _, x := range in.Items {
+		im.Items = append(im.Items, x.ItemData)
+	}
+	return im, nil
+}
+
+// ---- Bitwarden ----
+
+type bitwardenGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type bitwardenItem struct {
+	ID            string           `json:"id"`
+	FolderID      *string          `json:"folderId"`
+	CollectionIDs []string         `json:"collectionIds,omitempty"`
+	Type          int              `json:"type"`
+	Name          string           `json:"name"`
+	Notes         *string          `json:"notes"`
+	Favorite      bool             `json:"favorite"`
+	Fields        []bitwardenField `json:"fields,omitempty"`
+	Login         *bitwardenLogin  `json:"login,omitempty"`
+	SecureNote    *bitwardenNote   `json:"secureNote,omitempty"`
+	CreationDate  string           `json:"creationDate,omitempty"`
+	RevisionDate  string           `json:"revisionDate,omitempty"`
+	ArchivedDate  string           `json:"archivedDate,omitempty"`
+
+	PasswordHistory []json.RawMessage `json:"passwordHistory,omitempty"`
+
+	// Tags is BitWizard's addition. Bitwarden ignores it; it has one folder per item.
+	Tags []string `json:"tags,omitempty"`
+}
+
+type bitwardenField struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Type  int    `json:"type"`
+}
+
+type bitwardenLogin struct {
+	URIs     []bitwardenURI    `json:"uris"`
+	Username string            `json:"username"`
+	Password string            `json:"password"`
+	TOTP     *string           `json:"totp"`
+	Passkeys []json.RawMessage `json:"fido2Credentials,omitempty"`
+}
+
+type bitwardenURI struct {
+	Match *int   `json:"match"`
+	URI   string `json:"uri"`
+}
+
+type bitwardenNote struct {
+	Type int `json:"type"`
+}
+
+// Bitwarden's item and field types.
+const (
+	bitwardenLoginType = 1
+	bitwardenNoteType  = 2
+
+	bitwardenText   = 0
+	bitwardenHidden = 1
+	bitwardenLinked = 3 // shows the username or password again; it has no value of its own
+)
+
+// Kinds of items without a form in BitWizard: where their contents are, and how they are
+// tagged after an import.
+var bitwardenKinds = map[int]struct{ key, tag string }{
+	3: {"card", "kartu"},
+	4: {"identity", "identitas"},
+	5: {"sshKey", "kunci-ssh"},
+	6: {"bankAccount", "rekening"},
+	7: {"driversLicense", "sim"},
+	8: {"passport", "paspor"},
+}
+
+func parseBitwarden(data []byte) (*Import, error) {
+	var in struct {
+		Encrypted   *bool             `json:"encrypted"`
+		Folders     []bitwardenGroup  `json:"folders"`
+		Collections []bitwardenGroup  `json:"collections"`
+		Items       []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(data, &in); err != nil {
+		return nil, &FileError{Code: FileDamaged, Err: fmt.Errorf("unreadable JSON: %w", err)}
+	}
+	if in.Encrypted != nil && *in.Encrypted {
+		return nil, fileError(FileBitwardenEncrypted, "this Bitwarden export is encrypted; export again in the format .json")
+	}
+	if in.Items == nil {
+		return nil, fileError(FileUnknown, "this JSON file is not a Bitwarden export")
+	}
+	groups := map[string]string{}
+	for _, g := range slices.Concat(in.Folders, in.Collections) {
+		groups[g.ID] = g.Name
+	}
+	im := &Import{Source: SourceBitwarden}
+	for i, raw := range in.Items {
+		var x bitwardenItem
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, &FileError{Code: FileDamaged, Err: fmt.Errorf("item %d: %w", i+1, err)}
+		}
+		d := ItemData{Type: TypeLogin, Name: x.Name, Favorite: x.Favorite, Tags: x.Tags}
+		if x.Notes != nil {
+			d.Notes = *x.Notes
+		}
+		if x.FolderID != nil && len(x.Tags) == 0 {
+			d.Tags = append(d.Tags, groups[*x.FolderID])
+		}
+		for _, id := range x.CollectionIDs {
+			d.Tags = append(d.Tags, groups[id])
+		}
+		if x.ArchivedDate != "" {
+			d.Tags = append(d.Tags, "arsip")
+		}
+		switch x.Type {
+		case bitwardenLoginType:
+			if l := x.Login; l != nil {
+				d.Username, d.Password = l.Username, l.Password
+				if l.TOTP != nil {
+					d.TOTP = strings.TrimSpace(*l.TOTP)
+				}
+				for _, u := range l.URIs {
+					d.URIs = append(d.URIs, u.URI)
+				}
+				if len(l.Passkeys) > 0 {
+					im.Passkeys = append(im.Passkeys, x.Name)
+				}
+			}
+		case bitwardenNoteType:
+			d.Type = TypeNote
+		default:
+			d.Type = TypeNote
+			tag, fields, err := convertKind(x.Type, raw)
+			if err != nil {
+				return nil, &FileError{Code: FileDamaged, Err: fmt.Errorf("item %d: %w", i+1, err)}
+			}
+			d.Tags, d.Fields = append(d.Tags, tag), fields
+			im.Converted++
+		}
+		for _, f := range x.Fields {
+			if f.Type == bitwardenLinked || (f.Name == "" && f.Value == "") {
+				continue
+			}
+			if f.Name == "" {
+				f.Name = "Field"
+			}
+			d.Fields = append(d.Fields, Field{Name: f.Name, Value: f.Value, Hidden: f.Type == bitwardenHidden})
+		}
+		if len(x.PasswordHistory) > 0 {
+			im.Histories++
+		}
+		im.Items = append(im.Items, d)
+	}
+	return im, nil
+}
+
+// convertKind turns the contents of a card, an identity and so on into fields. It also
+// takes along kinds that did not exist when this was written.
+func convertKind(kind int, item json.RawMessage) (tag string, fields []Field, err error) {
+	var parts map[string]json.RawMessage
+	if err := json.Unmarshal(item, &parts); err != nil {
+		return "", nil, err
+	}
+	if k, ok := bitwardenKinds[kind]; ok {
+		fields, err = flatten(parts[k.key])
+		return k.tag, fields, err
+	}
+	keys := []string{}
+	for key, raw := range parts {
+		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		more, err := flatten(parts[key])
+		if err != nil {
+			return "", nil, err
+		}
+		fields = append(fields, more...)
+	}
+	return "lain", fields, nil
+}
+
+// flatten lists the values in a JSON object as fields, in the order of the file.
+func flatten(raw json.RawMessage) ([]Field, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("its contents are not an object")
+	}
+	var out []Field
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		text, isText := value.(string)
+		if !isText && value != nil {
+			encoded, _ := json.Marshal(value)
+			text = string(encoded)
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		name, hidden := describeKey(key.(string))
+		out = append(out, Field{Name: name, Value: text, Hidden: hidden})
+	}
+	return out, nil
+}
+
+// The contents of Bitwarden's kinds of items, in the language of the web vault. An
+// asterisk marks what is hidden until asked for.
+var keyNames = map[string]string{
+	"cardholderName": "Nama di kartu", "brand": "Jenis kartu", "number": "*Nomor kartu",
+	"expMonth": "Berlaku sampai bulan", "expYear": "Berlaku sampai tahun", "code": "*Kode keamanan",
+
+	"title": "Sapaan", "firstName": "Nama depan", "middleName": "Nama tengah", "lastName": "Nama belakang",
+	"address1": "Alamat 1", "address2": "Alamat 2", "address3": "Alamat 3", "city": "Kota", "state": "Provinsi",
+	"postalCode": "Kode pos", "country": "Negara", "company": "Perusahaan", "email": "Email", "phone": "Telepon",
+	"ssn": "*Nomor identitas", "username": "Username", "passportNumber": "*Nomor paspor", "licenseNumber": "*Nomor SIM",
+
+	"privateKey": "*Kunci privat", "publicKey": "Kunci publik", "keyFingerprint": "Sidik jari kunci",
+
+	"bankName": "Bank", "nameOnAccount": "Atas nama", "accountType": "Jenis rekening", "accountNumber": "*Nomor rekening",
+	"routingNumber": "Kode bank", "branchNumber": "Kode cabang", "pin": "*PIN", "swiftCode": "SWIFT", "iban": "*IBAN",
+	"bankContactPhone": "Telepon bank",
+
+	"dateOfBirth": "Tanggal lahir", "issuingCountry": "Negara penerbit", "issuingState": "Provinsi penerbit",
+	"issueDate": "Tanggal terbit", "expirationDate": "Berlaku sampai", "issuingAuthority": "Penerbit", "licenseClass": "Golongan",
+	"surname": "Nama keluarga", "givenName": "Nama depan", "sex": "Jenis kelamin", "birthPlace": "Tempat lahir",
+	"nationality": "Kewarganegaraan", "passportType": "Jenis paspor", "nationalIdentificationNumber": "*Nomor identitas",
+}
+
+// describeKey names a field. What is not known is taken for a secret.
+func describeKey(key string) (name string, hidden bool) {
+	if known, ok := keyNames[key]; ok {
+		return strings.CutPrefix(known, "*")
+	}
+	var b strings.Builder
+	for i, c := range key {
+		if i > 0 && unicode.IsUpper(c) {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(c)
+	}
+	return b.String(), true
+}
+
+// ---- browsers ----
+
+// The columns of the CSV files that browsers write, under all the names they use.
+var csvColumns = map[string]string{
+	"name": "name", "title": "name",
+	"url": "url", "username": "username", "password": "password",
+	"note": "notes", "notes": "notes",
+	"otpauth": "totp",
+}
+
+func parseCSV(data []byte) (*Import, error) {
+	r := csv.NewReader(bytes.NewReader(data))
+	r.FieldsPerRecord = -1
+	// A file that went through a spreadsheet may have semicolons between the columns.
+	if first, _, _ := bytes.Cut(data, []byte("\n")); !bytes.Contains(first, []byte(",")) && bytes.Contains(first, []byte(";")) {
+		r.Comma = ';'
+	}
+	header, err := r.Read()
+	if errors.Is(err, io.EOF) {
+		return nil, fileError(FileEmpty, "the file is empty")
+	}
+	column := map[string]int{}
+	source := SourceChrome
+	for i, name := range header {
+		name = strings.ToLower(strings.TrimSpace(name))
+		switch name {
+		case "login_uri", "login_password":
+			return nil, fileError(FileBitwardenCSV, "Bitwarden's CSV leaves things out; export again in the format .json")
+		case "httprealm", "formactionorigin":
+			source = SourceFirefox
+		case "otpauth":
+			source = SourceSafari
+		}
+		if key, ok := csvColumns[name]; ok {
+			column[key] = i
+		}
+	}
+	for _, needed := range []string{"url", "username", "password"} {
+		if _, ok := column[needed]; err != nil || !ok {
+			return nil, fileError(FileUnknown, "neither a Bitwarden export nor a password list from a browser")
+		}
+	}
+	im := &Import{Source: source}
+	for {
+		row, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			return im, nil
+		}
+		if err != nil {
+			return nil, &FileError{Code: FileDamaged, Err: err}
+		}
+		cell := func(key string) string {
+			if i, ok := column[key]; ok && i < len(row) {
+				return row[i]
+			}
+			return ""
+		}
+		d := ItemData{Type: TypeLogin, Name: cell("name"), Username: cell("username"), Password: cell("password"),
+			Notes: cell("notes"), TOTP: strings.TrimSpace(cell("totp"))}
+		if u := cell("url"); u != "" {
+			d.URIs = []string{appAddress(u)}
+		}
+		if d.Name == "" && d.Username == "" && d.Password == "" && len(d.URIs) == 0 {
+			continue
+		}
+		im.Items = append(im.Items, d)
+	}
+}
+
+// appAddress shortens the way Chrome writes the address of an Android app, which contains
+// a hash of the app's signature: android://hash@com.example/ becomes androidapp://com.example.
+func appAddress(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "android" || u.Host == "" {
+		return uri
+	}
+	return "androidapp://" + u.Host
+}

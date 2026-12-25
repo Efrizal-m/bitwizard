@@ -1,8 +1,9 @@
 // Package store persists BitWizard's server state in a single SQLite file.
 //
 // Nothing stored here can decrypt a vault. Item blobs and the wrapped vault key are
-// ciphertext produced by clients; the only credential material is a hash of the
-// authentication key and hashes of session tokens.
+// ciphertext produced by clients, and credentials are kept as hashes. The few secrets
+// the server itself has to read back, such as the one for two-factor codes, arrive here
+// already encrypted with a key that lives outside the database.
 package store
 
 import (
@@ -77,6 +78,18 @@ var migrations = [][]string{{
 		ip         TEXT NOT NULL,
 		user_agent TEXT NOT NULL,
 		detail     TEXT NOT NULL
+	) STRICT`,
+}, {
+	// Both are encrypted with the server's key. A NULL totp_secret means that two-factor
+	// sign-in is off; a NULL backup_key that no client has supplied one yet.
+	`ALTER TABLE users ADD COLUMN totp_secret BLOB`,
+	`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN backup_key BLOB`,
+	`CREATE TABLE recovery_codes (
+		user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		code_hash BLOB NOT NULL,
+		used_at   INTEGER,
+		PRIMARY KEY (user_id, code_hash)
 	) STRICT`,
 }}
 
@@ -179,16 +192,22 @@ type User struct {
 	Rev             int64
 	CreatedAt       int64
 	UpdatedAt       int64
+	// TOTPSecret is the encrypted two-factor secret, nil while two-factor sign-in is off.
+	TOTPSecret []byte
+	// TOTPLastStep is the time step of the last accepted code. No code is accepted twice.
+	TOTPLastStep int64
+	// BackupKey is the encrypted key for backups, nil until a client has supplied it.
+	BackupKey []byte
 }
 
-const userCols = `id, email, kdf_alg, kdf_mem_kib, kdf_time, kdf_threads, kdf_salt, auth_hash, wrapped_vault_key, rev, created_at, updated_at`
+const userCols = `id, email, kdf_alg, kdf_mem_kib, kdf_time, kdf_threads, kdf_salt, auth_hash, wrapped_vault_key, rev, created_at, updated_at, totp_secret, totp_last_step, backup_key`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(row scanner) (*User, error) {
 	var u User
 	err := row.Scan(&u.ID, &u.Email, &u.KDF.Alg, &u.KDF.MemKiB, &u.KDF.Time, &u.KDF.Threads, &u.KDF.Salt,
-		&u.AuthHash, &u.WrappedVaultKey, &u.Rev, &u.CreatedAt, &u.UpdatedAt)
+		&u.AuthHash, &u.WrappedVaultKey, &u.Rev, &u.CreatedAt, &u.UpdatedAt, &u.TOTPSecret, &u.TOTPLastStep, &u.BackupKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -212,6 +231,14 @@ func (s *Store) CreateFirstUser(ctx context.Context, u User) error {
 		return err
 	}
 	defer tx.Rollback()
+	u.UpdatedAt = u.CreatedAt
+	if err := insertFirstUser(ctx, tx, u); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertFirstUser(ctx context.Context, tx *sql.Tx, u User) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
 		return err
@@ -219,13 +246,15 @@ func (s *Store) CreateFirstUser(ctx context.Context, u User) error {
 	if n > 0 {
 		return ErrInitialized
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO users (`+userCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO users (`+userCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, u.Email, u.KDF.Alg, u.KDF.MemKiB, u.KDF.Time, u.KDF.Threads, u.KDF.Salt,
-		u.AuthHash, u.WrappedVaultKey, u.CreatedAt, u.CreatedAt)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+		u.AuthHash, u.WrappedVaultKey, u.Rev, u.CreatedAt, u.UpdatedAt, u.TOTPSecret, u.TOTPLastStep, u.BackupKey)
+	return err
+}
+
+// FirstUser returns the account of this server, or ErrNotFound while there is none.
+func (s *Store) FirstUser(ctx context.Context) (*User, error) {
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users LIMIT 1`))
 }
 
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
@@ -236,17 +265,18 @@ func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
 	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id = ?`, id))
 }
 
-// UpdateCredentials replaces the account's KDF parameters, authentication hash and
-// wrapped vault key, and revokes every session except keepSessionID.
-func (s *Store) UpdateCredentials(ctx context.Context, userID string, kdf vaultcrypto.KDFParams, authHash, wrapped []byte, now int64, keepSessionID string) error {
+// UpdateCredentials replaces everything that depends on the master password: the KDF
+// parameters, the authentication hash, the wrapped vault key and the backup key, which
+// may be nil. It revokes every session except keepSessionID.
+func (s *Store) UpdateCredentials(ctx context.Context, userID string, kdf vaultcrypto.KDFParams, authHash, wrapped, backupKey []byte, now int64, keepSessionID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE users SET kdf_alg = ?, kdf_mem_kib = ?, kdf_time = ?, kdf_threads = ?, kdf_salt = ?,
-		auth_hash = ?, wrapped_vault_key = ?, updated_at = ? WHERE id = ?`,
-		kdf.Alg, kdf.MemKiB, kdf.Time, kdf.Threads, kdf.Salt, authHash, wrapped, now, userID)
+		auth_hash = ?, wrapped_vault_key = ?, backup_key = ?, updated_at = ? WHERE id = ?`,
+		kdf.Alg, kdf.MemKiB, kdf.Time, kdf.Threads, kdf.Salt, authHash, wrapped, backupKey, now, userID)
 	if err != nil {
 		return err
 	}
@@ -257,6 +287,93 @@ func (s *Store) UpdateCredentials(ctx context.Context, userID string, kdf vaultc
 		return err
 	}
 	return tx.Commit()
+}
+
+// SetBackupKey stores the encrypted key for backups.
+func (s *Store) SetBackupKey(ctx context.Context, userID string, sealed []byte) error {
+	return s.updateUser(ctx, `UPDATE users SET backup_key = ? WHERE id = ?`, sealed, userID)
+}
+
+func (s *Store) updateUser(ctx context.Context, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- two-factor sign-in ----
+
+// EnableTOTP turns two-factor sign-in on. step is the time step of the code that proved
+// the authenticator app works, and codeHashes belong to a fresh set of recovery codes.
+func (s *Store) EnableTOTP(ctx context.Context, userID string, sealed []byte, step int64, codeHashes [][]byte, now int64) error {
+	return s.changeTOTP(ctx, userID, codeHashes,
+		`UPDATE users SET totp_secret = ?, totp_last_step = ?, updated_at = ? WHERE id = ?`, sealed, step, now, userID)
+}
+
+// DisableTOTP turns two-factor sign-in off and discards the recovery codes.
+func (s *Store) DisableTOTP(ctx context.Context, userID string, now int64) error {
+	return s.changeTOTP(ctx, userID, nil,
+		`UPDATE users SET totp_secret = NULL, totp_last_step = 0, updated_at = ? WHERE id = ?`, now, userID)
+}
+
+// ReplaceRecoveryCodes swaps all recovery codes for a new set.
+func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, codeHashes [][]byte, now int64) error {
+	return s.changeTOTP(ctx, userID, codeHashes, `UPDATE users SET updated_at = ? WHERE id = ?`, now, userID)
+}
+
+func (s *Store) changeTOTP(ctx context.Context, userID string, codeHashes [][]byte, update string, args ...any) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, update, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	for _, h := range codeHashes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)`, userID, h); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// UseTOTPStep records that a code for this time step was used. It reports false if a code
+// for this step or a later one was used before.
+func (s *Store) UseTOTPStep(ctx context.Context, userID string, step int64) (bool, error) {
+	err := s.updateUser(ctx, `UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`, step, userID, step)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// UseRecoveryCode spends a recovery code and reports whether it was valid and unused.
+func (s *Store) UseRecoveryCode(ctx context.Context, userID string, hash []byte, now int64) (bool, error) {
+	err := s.updateUser(ctx,
+		`UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`, now, userID, hash)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CountRecoveryCodes returns how many recovery codes are still unused.
+func (s *Store) CountRecoveryCodes(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_codes WHERE user_id = ? AND used_at IS NULL`, userID).Scan(&n)
+	return n, err
 }
 
 // ---- sessions ----
@@ -386,31 +503,56 @@ func nextRev(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
 	return rev, err
 }
 
-// CreateItem stores a new item under a client-chosen ID.
+// NewItem is an item about to be created, under an ID chosen by the client.
+type NewItem struct {
+	ID   string
+	Blob []byte
+}
+
+// CreateItem stores a new item.
 func (s *Store) CreateItem(ctx context.Context, userID, id string, blob []byte, now int64) (*Item, error) {
+	items, err := s.CreateItems(ctx, userID, []NewItem{{ID: id, Blob: blob}}, now)
+	if err != nil {
+		return nil, err
+	}
+	return &items[0], nil
+}
+
+// CreateItems stores several new items, all of them or none. If one of the IDs is taken
+// it returns ErrExists.
+func (s *Store) CreateItems(ctx context.Context, userID string, items []NewItem, now int64) ([]Item, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	var one int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM items WHERE user_id = ? AND id = ?`, userID, id).Scan(&one)
-	if err == nil {
-		return nil, ErrExists
+	out := make([]Item, 0, len(items))
+	for _, x := range items {
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM items WHERE user_id = ? AND id = ?`, userID, x.ID).Scan(&one)
+		if err == nil {
+			return nil, ErrExists
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		rev, err := nextRev(ctx, tx, userID)
+		if err != nil {
+			return nil, err
+		}
+		it := Item{ID: x.ID, Rev: rev, Blob: x.Blob, CreatedAt: now, UpdatedAt: now}
+		if err := insertItem(ctx, tx, userID, it); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	rev, err := nextRev(ctx, tx, userID)
-	if err != nil {
-		return nil, err
-	}
-	it := &Item{ID: id, Rev: rev, Blob: blob, CreatedAt: now, UpdatedAt: now}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO items (user_id, `+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
-		userID, it.ID, it.Rev, it.Blob, it.CreatedAt, it.UpdatedAt); err != nil {
-		return nil, err
-	}
-	return it, tx.Commit()
+	return out, tx.Commit()
+}
+
+func insertItem(ctx context.Context, tx *sql.Tx, userID string, it Item) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO items (user_id, `+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, it.ID, it.Rev, it.Blob, it.CreatedAt, it.UpdatedAt, it.DeletedAt, it.PurgedAt)
+	return err
 }
 
 // mutate applies change to an item if the caller's baseRev is still current.

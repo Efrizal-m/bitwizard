@@ -37,7 +37,7 @@ func NewAPI(rawURL string, allowInsecure bool) (*API, error) {
 	if u.Scheme == "http" && !allowInsecure && !isLoopback(u.Hostname()) {
 		return nil, fmt.Errorf("refusing plain http to %s: use https, or pass --insecure if the link is already protected (for example by a VPN)", u.Host)
 	}
-	return &API{BaseURL: u.String(), HTTP: &http.Client{Timeout: 30 * time.Second}, UserAgent: "bwz"}, nil
+	return &API{BaseURL: u.String(), HTTP: &http.Client{}, UserAgent: "bwz"}, nil
 }
 
 func isLoopback(host string) bool {
@@ -48,7 +48,9 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (a *API) do(ctx context.Context, method, path string, in, out any) error {
+func (a *API) send(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
