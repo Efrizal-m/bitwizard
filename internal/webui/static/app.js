@@ -9,7 +9,10 @@ import { createIndex } from './index-page.js';
 import { itemPage } from './item-page.js';
 import { formPage } from './form-page.js';
 import { generatorPage } from './generator.js';
-import { accountPage } from './account-page.js';
+import { accountPage, devicesPage, passwordPage } from './account-page.js';
+import { twoFactorPage } from './two-factor-page.js';
+import { backupPage } from './backup-page.js';
+import { exportPage, importPage } from './transfer-page.js';
 
 const LOCK_AFTER = 15 * 60_000;
 const RESYNC_AFTER = 60_000;
@@ -34,6 +37,7 @@ const app = {
   items: [],
   broken: 0,
   syncedAt: 0,
+  backup: null, // how the server's backups are doing, once it has said so
   route: null,
   dirty: false,
 
@@ -87,7 +91,24 @@ const app = {
     index.render();
     if (location.hash === '#/new' || location.hash.endsWith('/edit')) history.replaceState(null, '', '#/');
     shownHash = location.hash;
+    app.refreshBackup().catch(() => {}); // a warning can wait; the vault cannot
     await showRoute();
+  },
+
+  /** Asks the server about its backups, and shows a warning by the list if they fail. */
+  async refreshBackup() {
+    app.backup = await app.call('backup');
+    app.showBackupState();
+    return app.backup;
+  },
+
+  showBackupState: () => index?.renderBackup(),
+
+  /** Tells how many recovery codes are left after one was used to sign in. */
+  async warnAboutRecoveryCodes(code) {
+    if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) return; // a code from the authenticator app
+    const { recovery_codes_left: left } = await app.call('twoFactor');
+    app.notify(`Kode pemulihan itu sekarang tidak berlaku lagi. Tersisa ${left}.`);
   },
 
   /** Fetches changes from the server; by hand, or quietly when the page comes back into view. */
@@ -102,6 +123,7 @@ const app = {
       await load();
       app.syncedAt = Date.now();
       index?.render();
+      app.refreshBackup().catch(() => {});
       // An open item must not go on showing a password that was changed elsewhere.
       if (app.route?.name === 'item' && version() !== before) await showRoute();
       if (byHand) app.notify('Daftar sudah sesuai dengan server.');
@@ -116,6 +138,8 @@ const app = {
     location.hash = `#/item/${saved.id}`;
     app.notify(id ? 'Perubahan tersimpan.' : 'Item tersimpan.');
   },
+
+  importItems: () => mutate('import'),
 
   async toggleFavorite(entry) {
     await mutate('update', { id: entry.id, item: { ...entry, favorite: !entry.favorite } });
@@ -160,6 +184,9 @@ const app = {
   },
 
   reroute: () => showRoute(),
+
+  /** Scrolls the right page back up, for a page that replaces its own content. */
+  toTop() { leaf.scrollTop = 0; },
 };
 
 /** Names this browser for the device list, for example "Firefox di Android". */
@@ -211,6 +238,7 @@ async function guard(work) {
 function close() {
   index = leaf = book = null;
   app.items = [];
+  app.backup = null;
   app.dirty = false;
   app.route = null;
   ticket++;
@@ -267,10 +295,15 @@ addEventListener('pageshow', (event) => { if (event.persisted) location.reload()
 
 // ---- routes ----
 
+const accountPages = {
+  '2fa': twoFactorPage, backup: backupPage, import: importPage, export: exportPage, devices: devicesPage, password: passwordPage,
+};
+
 function parseRoute() {
   const [name, id, sub] = location.hash.replace(/^#\/?/, '').split('/');
   if (name === 'item' && id) return { name: sub === 'edit' ? 'edit' : 'item', id };
-  return { name: ['new', 'generator', 'account'].includes(name) ? name : 'list' };
+  if (name === 'account') return { name, page: Object.hasOwn(accountPages, id) ? id : undefined };
+  return { name: ['new', 'generator'].includes(name) ? name : 'list' };
 }
 
 async function pageFor(route) {
@@ -279,7 +312,7 @@ async function pageFor(route) {
     case 'edit': return formPage(app, await app.call('get', { id: route.id }));
     case 'new': return formPage(app);
     case 'generator': return generatorPage(app);
-    case 'account': return accountPage(app);
+    case 'account': return route.page ? accountPages[route.page](app) : accountPage(app);
     default: return h('div', { class: 'blank' }, app.items.length
       ? [h('p', {}, 'Pilih item di sebelah kiri untuk membukanya.'),
         h('p', { class: 'hint' }, 'Tekan ', h('kbd', {}, '/'), ' untuk mencari.')]
@@ -301,7 +334,10 @@ async function showRoute() {
   app.route = route;
   app.dirty = false;
   book.dataset.view = route.name === 'list' ? 'index' : 'leaf';
-  leaf.replaceChildren(...(route.name === 'list' ? [] : [h('a', { class: 'back quiet', href: '#/' }, 'Kembali ke daftar')]), content);
+  const back = route.page
+    ? h('a', { class: 'back up quiet', href: '#/account' }, 'Kembali ke akun')
+    : route.name !== 'list' && h('a', { class: 'back quiet', href: '#/' }, 'Kembali ke daftar');
+  leaf.replaceChildren(...(back ? [back] : []), content);
   leaf.scrollTop = 0;
   for (const link of book.querySelectorAll('[data-nav]')) {
     const here = link.dataset.nav === (['item', 'edit', 'list'].includes(route.name) ? '#/' : `#/${route.name}`);

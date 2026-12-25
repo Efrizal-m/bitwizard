@@ -7,8 +7,8 @@ function wait(seconds) {
 const texts = {
   unauthorized: 'Sesi di perangkat ini sudah berakhir. Masuk lagi untuk melanjutkan.',
   wrong_password: 'Master password salah.',
-  mismatch: 'Kedua isian master password tidak sama.',
-  weak_password: 'Master password minimal 12 karakter dan tidak boleh hanya mengulang karakter yang sama. Passphrase berisi beberapa kata acak lebih aman dan lebih mudah diingat.',
+  mismatch: 'Kedua isian password tidak sama.',
+  weak_password: 'Password minimal 12 karakter dan tidak boleh hanya mengulang karakter yang sama. Passphrase berisi beberapa kata acak lebih aman dan lebih mudah diingat.',
   unreachable: 'Server tidak bisa dihubungi. Periksa koneksi, VPN, atau terowongan SSH, lalu coba lagi.',
   conflict: 'Item ini sudah diubah di perangkat lain, jadi perubahanmu belum disimpan. Versi terbarunya sudah dimuat di daftar.',
   trashed: 'Item ini ada di sampah. Pulihkan dulu sebelum mengubahnya.',
@@ -16,6 +16,28 @@ const texts = {
   already_initialized: 'Server ini sudah punya akun. Muat ulang halaman untuk masuk.',
   cross_origin: 'Server menolak permintaan ini karena alamatnya tidak cocok dengan alamat halaman. Buka BitWizard lewat alamat aslinya.',
   internal: 'Server mengalami kesalahan. Periksa log-nya, lalu coba lagi.',
+
+  totp_invalid: 'Kode salah atau sudah pernah dipakai. Tunggu sampai aplikasi menampilkan kode berikutnya, dan pastikan jam HP-mu diatur otomatis.',
+  totp_state: 'Verifikasi dua langkah sudah diubah dari perangkat lain. Muat ulang halaman ini.',
+
+  file_unknown: 'File ini tidak dikenali.',
+  file_damaged: 'File ini rusak atau terpotong, jadi tidak bisa dibaca.',
+  file_empty: 'Tidak ada item di dalam file ini.',
+  file_is_backup: 'Ini file backup server. Backup dipulihkan dari halaman pertama di server baru yang belum punya akun.',
+  file_is_export: 'Ini file ekspor, bukan backup. Masukkan lewat halaman Impor.',
+  file_bitwarden_encrypted: 'Ekspor Bitwarden ini terenkripsi. Ekspor ulang dari Bitwarden dengan format .json biasa.',
+  file_bitwarden_csv: 'Format CSV dari Bitwarden tidak memuat semuanya. Ekspor ulang dari Bitwarden dengan format .json.',
+
+  backup_no_key: 'Backup menunggu kunci dari perangkatmu. Kunci vault ini, lalu buka lagi dengan master password.',
+  backup_failed: 'Server gagal menulis file backup. Periksa sisa ruang disk dan log server.',
+  drive_unreachable: 'Server tidak bisa menghubungi Google. Dicoba lagi setiap jam.',
+  drive_client: 'Google tidak mengenali client ini. Periksa Client ID dan Client secret, dan pastikan jenisnya \u201cTVs and Limited Input devices\u201d.',
+  drive_api_disabled: 'Google Drive API belum diaktifkan di proyek Google Cloud-mu. Aktifkan, tunggu beberapa menit, lalu tekan \u201cBackup sekarang\u201d.',
+  drive_denied: 'Google tidak memberikan izin untuk menyimpan file. Hubungkan lagi, lalu setujui izinnya.',
+  drive_expired: 'Kodenya kedaluwarsa sebelum disetujui. Hubungkan lagi untuk mendapat kode baru.',
+  drive_revoked: 'Izin dari Google sudah dicabut atau kedaluwarsa. Hubungkan lagi. Kalau ini terjadi setiap 7 hari, aplikasinya di Google Cloud masih berstatus Testing dan perlu dipublikasikan.',
+  drive_full: 'Google Drive-mu penuh, jadi backup tidak bisa diunggah.',
+  drive_failed: 'Google Drive menolak permintaan server. Rinciannya ada di log server.',
 };
 
 /** explain(err) or explain(err, { code: 'text for this situation' }) */

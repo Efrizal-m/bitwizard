@@ -36,9 +36,11 @@ export function formPage(app, entry) {
 
   const extra = h('div', { class: 'extra' });
   function addField(f = { name: '', value: '', hidden: true }) {
+    // An input would silently drop the line breaks of, say, an imported private key.
+    const value = h(f.value.includes('\n') ? 'textarea' : 'input',
+      { 'aria-label': 'Isi field', placeholder: 'Isi', rows: 4, value: f.value, 'data-part': 'value', class: 'code', ...noFill });
     const row = h('div', { class: 'custom' },
-      h('input', { 'aria-label': 'Nama field', placeholder: 'Nama field', value: f.name, 'data-part': 'name', ...noFill }),
-      h('input', { 'aria-label': 'Isi field', placeholder: 'Isi', value: f.value, 'data-part': 'value', class: 'code', ...noFill }),
+      h('input', { 'aria-label': 'Nama field', placeholder: 'Nama field', value: f.name, 'data-part': 'name', ...noFill }), value,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.hidden, 'data-part': 'hidden' }), 'Sembunyikan'),
       h('button', { type: 'button', class: 'quiet', onclick() { row.remove(); app.dirty = true; } }, 'Hapus'));
     extra.append(row);

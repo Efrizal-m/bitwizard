@@ -1,9 +1,40 @@
-// The right page for the account: devices, master password, signing out.
-import { h, field, busy, confirmDialog, formatTime } from './dom.js';
-import { explain } from './messages.js';
-import { revealToggle } from './secrets.js';
+// The account: a table of contents with the state of each part, and its shorter pages.
+import { h, busy, confirmDialog, formatDay, formatTime } from './dom.js';
+import { form, insistSame, passwordField } from './forms.js';
 
-function devices(app) {
+/** The table of contents. Each line fills in its state once the server has answered. */
+export function accountPage(app) {
+  const line = (href, label, state) => {
+    const value = h('span', { class: 'state' }, typeof state === 'string' ? state : '');
+    if (typeof state !== 'string') {
+      state.then(({ text, bad }) => {
+        value.textContent = text;
+        value.classList.toggle('bad', Boolean(bad));
+      }, app.report);
+    }
+    return h('li', {}, h('a', { href: `#/account/${href}` }, h('span', { class: 'name' }, label), value));
+  };
+  const backup = app.refreshBackup().then((status) => {
+    if (status.problem) return { text: status.problem_since ? `Gagal sejak ${formatDay(status.problem_since)}` : 'Belum berjalan', bad: true };
+    if (!status.last_at) return { text: 'Belum ada' };
+    return { text: status.drive.connected ? formatTime(status.last_at) : 'Hanya di server ini', bad: !status.drive.connected };
+  });
+  return h('article', {},
+    h('h1', { tabindex: '-1' }, 'Akun'),
+    h('p', { class: 'lead' }, app.email),
+    h('ul', { class: 'contents' },
+      line('2fa', 'Verifikasi dua langkah', app.call('twoFactor').then(({ enabled }) => ({ text: enabled ? 'Aktif' : 'Belum aktif' }))),
+      line('backup', 'Backup', backup),
+      line('import', 'Impor', 'Dari Bitwarden atau browser'),
+      line('export', 'Ekspor', 'Ke file'),
+      line('devices', 'Perangkat', app.call('sessions').then((list) => ({ text: `${list.length} masuk` }))),
+      line('password', 'Master password', 'Ganti')),
+    h('div', { class: 'actions' }, h('button', {
+      type: 'button', class: 'plain', onclick: (event) => busy(event.target, null, () => app.signOut(), app.report),
+    }, 'Keluar dari perangkat ini')));
+}
+
+export async function devicesPage(app) {
   const list = h('ul', { class: 'devices' });
   async function load() {
     const sessions = await app.call('sessions');
@@ -20,61 +51,37 @@ function devices(app) {
         }, app.report),
       }, 'Keluarkan'))));
   }
-  load().catch(app.report);
-  return list;
-}
-
-function changePassword(app) {
-  const secret = (label) => {
-    const f = field(label, { type: 'password', required: true, spellcheck: 'false', autocapitalize: 'off' });
-    f.input.after(revealToggle(f.input).button);
-    return f;
-  };
-  const current = secret('Sekarang');
-  const next = secret('Yang baru');
-  const repeat = secret('Ulangi');
-  const problem = h('p', { class: 'problem', role: 'alert', hidden: true });
-  const button = h('button', { class: 'solid' }, 'Ganti master password');
-  const form = h('form', {
-    onsubmit(event) {
-      event.preventDefault();
-      problem.hidden = true;
-      busy(button, 'Mengganti\u2026', async () => {
-        if (next.input.value !== repeat.input.value) throw Object.assign(new Error(), { code: 'mismatch' });
-        await app.vault.call('changePassword', { password: current.input.value, next: next.input.value });
-        form.reset();
-        app.notify('Master password sudah diganti. Perangkat lain sudah dikeluarkan.');
-        app.reroute();
-      }, (err) => {
-        if (err.code === 'reset') return;
-        problem.textContent = explain(err, {
-          wrong_password: 'Master password yang sekarang salah.', unauthorized: 'Master password yang sekarang salah, atau sesi ini sudah berakhir.',
-        });
-        problem.hidden = false;
-      });
-    },
-  }, current.row, next.row, repeat.row,
-  h('p', { class: 'warning' }, 'Master password yang terlupa tidak bisa dipulihkan. Catat yang baru sebelum menggantinya.'),
-  problem, h('div', { class: 'actions' }, button));
-  return form;
-}
-
-export function accountPage(app) {
-  const act = (label, title, body, method) => h('button', {
-    type: 'button', class: 'plain',
-    async onclick(event) {
-      if (body && !await confirmDialog({ title, body, action: label })) return;
-      busy(event.target, null, method, app.report);
-    },
-  }, label);
+  await load();
   return h('article', {},
-    h('h1', { tabindex: '-1' }, 'Akun'),
-    h('p', { class: 'lead' }, app.email),
-    h('h2', {}, 'Perangkat yang masuk'),
-    devices(app),
-    h('div', { class: 'actions' },
-      act('Keluar dari perangkat ini', null, null, () => app.signOut()),
-      act('Keluarkan semua', 'Keluarkan semua perangkat?', 'Semua perangkat, termasuk yang ini, harus masuk lagi dengan master password.', () => app.signOutEverywhere())),
-    h('h2', {}, 'Ganti master password'),
-    changePassword(app));
+    h('h1', { tabindex: '-1' }, 'Perangkat'),
+    h('p', { class: 'lead' }, 'Perangkat yang sudah masuk hanya butuh master password untuk membuka vault. Keluarkan yang tidak kamu kenal, lalu ganti master password.'),
+    list,
+    h('div', { class: 'actions' }, h('button', {
+      type: 'button', class: 'plain',
+      async onclick(event) {
+        const sure = await confirmDialog({
+          title: 'Keluarkan semua perangkat?', body: 'Semua perangkat, termasuk yang ini, harus masuk lagi dengan master password.', action: 'Keluarkan semua',
+        });
+        if (sure) busy(event.target, null, () => app.signOutEverywhere(), app.report);
+      },
+    }, 'Keluarkan semua')));
+}
+
+export function passwordPage(app) {
+  const current = passwordField('Sekarang');
+  const next = passwordField('Yang baru');
+  const repeat = passwordField('Ulangi');
+  const body = form({
+    fields: [current.row, next.row, repeat.row,
+      h('p', { class: 'warning' }, 'Master password yang terlupa tidak bisa dipulihkan. Catat yang baru sebelum menggantinya. Backup yang lama tetap dibuka dengan master password lama.')],
+    submit: 'Ganti master password', working: 'Mengganti\u2026',
+    errors: { wrong_password: 'Master password yang sekarang salah.' },
+    async action() {
+      insistSame(next.input, repeat.input);
+      await app.call('changePassword', { password: current.input.value, next: next.input.value });
+      body.reset();
+      app.notify('Master password sudah diganti. Perangkat lain sudah dikeluarkan.');
+    },
+  });
+  return h('article', {}, h('h1', { tabindex: '-1' }, 'Ganti master password'), body);
 }

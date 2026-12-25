@@ -102,7 +102,8 @@ func (v *Vault) ReadImport(data []byte, password string) (*Import, error) {
 
 // Import encrypts the items and stores them on the server. A batch is stored completely
 // or not at all, and all but huge imports fit into one. It returns how many items were
-// stored; after a failure, importing the same file again continues where it stopped.
+// stored. After a failure, sync and read the file again: that leaves out what has arrived,
+// even if the server's answer did not.
 func (v *Vault) Import(ctx context.Context, im *Import) (int, error) {
 	done := 0
 	for done < len(im.Items) {

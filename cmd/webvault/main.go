@@ -315,6 +315,11 @@ func (c *core) call(ctx context.Context, method string, a args) (any, error) {
 		return nil, v.DisconnectDrive(ctx, a.Password)
 	case "readImport":
 		c.pending = nil
+		// Only an up-to-date vault can tell what is new. This matters most for a second
+		// attempt, when the first one was stored but its answer got lost.
+		if err := c.sync(ctx); err != nil {
+			return nil, err
+		}
 		im, err := v.ReadImport([]byte(a.File), a.Password)
 		if err != nil {
 			return nil, err
