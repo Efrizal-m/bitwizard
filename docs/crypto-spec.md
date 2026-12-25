@@ -100,6 +100,11 @@ dihapus, serta ukuran envelope.
 Server hanya menyimpan hash itu. Database yang bocor tidak bisa dipakai untuk login. Menebak
 master password dari database yang bocor tetap harus melewati Argon2id untuk setiap tebakan.
 
+Di browser, token sesi disimpan sebagai cookie yang tidak bisa dibaca skrip. Setelah halaman dimuat
+ulang, klien meminta parameter KDF dan vault key terbungkus lewat sesi itu (`GET /api/v1/session`),
+lalu membukanya dengan master password. Artinya pemegang token sesi bisa memperoleh vault key
+terbungkus, tetapi untuk membukanya tetap harus menebak master password lewat Argon2id.
+
 Untuk email yang tidak terdaftar, prelogin mengembalikan salt palsu yang tetap (HMAC dari email
 dengan rahasia server), sehingga jawaban prelogin tidak membocorkan ada tidaknya sebuah akun.
 
@@ -126,8 +131,9 @@ make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
 
 - Password tidak dinormalisasi Unicode. Karakter yang sama tetapi diketik dengan urutan kode
   berbeda di perangkat lain akan menghasilkan kunci berbeda. Passphrase ASCII aman dari masalah ini.
-- Penghapusan kunci dari memori bersifat upaya terbaik, karena garbage collector Go bisa menyalin
-  data sebelum dihapus.
+- Penghapusan kunci dari memori di CLI bersifat upaya terbaik, karena garbage collector Go bisa
+  menyalin data sebelum dihapus. Di web vault, mengunci membuang seluruh memori worker. Lihat
+  [web-vault.md](web-vault.md) untuk batasan khusus browser.
 - Klien belum mengingat parameter KDF dari login sebelumnya. Penurunan parameter oleh server
   dibatasi oleh batas bawah di atas, tetapi belum dideteksi sebagai perubahan.
 - Server yang diretas tidak bisa membaca atau memalsukan item, tetapi bisa menyembunyikan item

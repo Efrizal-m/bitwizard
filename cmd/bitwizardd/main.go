@@ -22,6 +22,7 @@ import (
 
 	"github.com/Efrizal-m/bitwizard/internal/server"
 	"github.com/Efrizal-m/bitwizard/internal/store"
+	"github.com/Efrizal-m/bitwizard/internal/webui"
 )
 
 var version = "dev"
@@ -81,9 +82,17 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	web, err := webui.New()
+	if err != nil {
+		return err
+	}
+	if !web.Complete() {
+		log.Warn("this binary was built without the web vault; build with `make build` to include it")
+	}
+
 	tokenPath := filepath.Join(*dataDir, "setup-token")
 	srv, err := server.New(ctx, server.Config{
-		Store: st, Logger: log, Version: version, TrustProxy: *trustProxy,
+		Store: st, Logger: log, Version: version, TrustProxy: *trustProxy, Web: web,
 		OnSetupDone: func() {
 			os.Remove(tokenPath)
 			log.Info("account created; setup is now closed")
@@ -101,7 +110,7 @@ func run() error {
 		if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
 			return err
 		}
-		log.Info("no account yet: create it with `bwz setup`, using the token in this file", "setup_token_file", tokenPath)
+		log.Info("no account yet: create it from your own computer, in the web vault or with `bwz setup`, using the token in this file", "setup_token_file", tokenPath)
 	} else {
 		os.Remove(tokenPath)
 	}
