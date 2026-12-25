@@ -44,7 +44,7 @@ async function photo(page, name) {
 
 test('keeps a photo and other files with an item, on every device', async ({ page, server }) => {
   await createAccount(page, server);
-  await addLogin(page, { name: 'Data diri' });
+  await addLogin(page, { name: 'Data diri', notes: 'Satu baris lagi.\n'.repeat(20) }); // the files are far down
   const original = await photo(page, 'IMG_2027.jpeg');
   expect(original.buffer.length).toBeGreaterThan(1_500_000);
   await choose(page, original);
@@ -97,17 +97,14 @@ test('keeps a photo and other files with an item, on every device', async ({ pag
   await expect(files(page)).toHaveCount(4);
   expect((await saved(page, 'Sertifikat (2).pdf')).toString()).toBe('versi lain');
 
-  const place = () => leaf(page).evaluate((el) => Math.round(el.scrollTop));
-  await page.getByRole('button', { name: 'Hapus Sertifikat (2).pdf' }).scrollIntoViewIfNeeded(); // which is further down
-  const before = await place();
+  await page.getByRole('button', { name: 'Hapus Sertifikat.pdf' }).scrollIntoViewIfNeeded();
+  const place = () => leaf(page).evaluate((el) => el.scrollTop);
+  expect(await place()).toBeGreaterThan(100);
   await page.getByRole('button', { name: 'Hapus Sertifikat.pdf' }).click();
   await question.getByRole('button', { name: 'Hapus file' }).click();
   await expect(notice(page)).toContainText('Sertifikat.pdf dihapus.');
   await expect(files(page)).toHaveCount(3);
-  if (test.info().project.name.startsWith('phone')) { // the page stays where it is
-    expect(before).toBeGreaterThan(50);
-    expect(await place()).toBeGreaterThan(50);
-  }
+  expect(await place()).toBeGreaterThan(100); // the page stays where it is
   expect(JSON.parse(await server.cli('files', 'Data diri', '--json')).map(({ name }) => name)).toEqual(['IMG_2027.jpg', 'kode canary-berkas-92.txt', 'Sertifikat (2).pdf']);
 
   // Changing the item leaves them alone, and the list finds it by them.
