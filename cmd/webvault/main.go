@@ -356,8 +356,7 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 		}
 		c.judgeMaster(a.Next)
 		if c.keep(); c.copy.problem != "" {
-			// Rather no copy than one that the old password still opens.
-			return nil, c.drop(true)
+			return nil, c.drop(true) // rather no copy than one that the old password still opens
 		}
 		return nil, nil
 	case "twoFactor":

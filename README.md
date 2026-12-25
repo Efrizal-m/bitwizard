@@ -15,7 +15,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
-| M5 | Riwayat password dan kesehatan password. Menyusul: cache offline, notifikasi, passkey | Berjalan |
+| M5 | Riwayat password, kesehatan password, dan akses offline. Menyusul: notifikasi, passkey | Berjalan |
 
 Yang sudah berjalan:
 
@@ -27,7 +27,8 @@ Yang sudah berjalan:
 - Sinkronisasi antarperangkat dengan nomor revisi. Perubahan yang bertabrakan ditolak, tidak ditimpa.
 - Ganti master password tanpa mengenkripsi ulang item, dengan pencabutan semua sesi lain.
 - Pembatasan percobaan login dengan jeda yang makin panjang, dan log peristiwa keamanan.
-- Salinan vault terenkripsi di perangkat, sehingga CLI tetap bisa membaca saat server mati.
+- Salinan vault terenkripsi di perangkat, sehingga vault tetap bisa dibaca saat server mati: selalu di CLI dan
+  ekstensi, dan di web vault kalau kamu menyalakannya. Web vault bisa dipasang di layar utama HP.
 - Backup terenkripsi setiap hari, paling lambat satu jam setelah ada perubahan, di server dan di Google
   Drive milik sendiri. Server baru bisa dipulihkan hanya dengan satu file dan master password.
 - Verifikasi dua langkah dengan aplikasi autentikator dan kode pemulihan sekali pakai.
@@ -52,7 +53,8 @@ Yang sudah berjalan:
   item, URL, username, password, catatan, dan tag semuanya berada di dalam ciphertext.
 - Klien menolak parameter KDF yang lemah dari server.
 - Web vault memakai kode kripto Go yang sama dengan CLI, di-compile ke WebAssembly. Vault key hanya
-  ada di memori sebuah Web Worker, dan mengunci vault mematikan worker itu.
+  ada di memori sebuah Web Worker, dan mengunci vault mematikan worker itu. Salinan untuk akses offline
+  tersimpan dalam bentuk yang sama dengan di server, jadi tetap butuh master password.
 - Master password yang terlupa tidak bisa dipulihkan. Ini disengaja.
 
 - Ekstensi hanya masuk ke sebuah halaman saat pengguna memintanya, tidak menambahkan apa pun ke halaman
@@ -129,7 +131,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 | `internal/keyring` | Enkripsi rahasia yang harus bisa dibaca lagi oleh server |
 | `internal/totp` | Kode verifikasi (RFC 6238), untuk masuk ke server ini dan untuk akun di dalam vault |
 | `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI, web vault, dan ekstensi |
-| `internal/bridge` | Penghubung antara halaman JavaScript dan inti WebAssembly |
+| `internal/bridge`, `internal/promise` | Penghubung antara halaman JavaScript dan inti WebAssembly |
 | `internal/site`, `internal/fill` | Mencocokkan alamat halaman dengan login yang tersimpan |
 | `internal/strength`, `internal/words` | Menilai apakah sebuah password mudah ditebak, dan daftar kata untuk passphrase |
 | `internal/webui` | Halaman web vault dan penyajiannya |
@@ -140,7 +142,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 
 ## Batasan saat ini
 
-- Web vault butuh koneksi ke server. CLI dan ekstensi bisa membaca saat server mati.
+- Tanpa koneksi ke server, vault hanya bisa dibaca.
 - Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
 - Kegagalan backup diberitahukan di dalam aplikasi, belum lewat email atau notifikasi.
 - Passkey tidak bisa diimpor atau disimpan.

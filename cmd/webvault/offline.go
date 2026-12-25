@@ -146,8 +146,12 @@ func (c *core) keep() {
 		return
 	}
 	wanted, stored, err := look()
-	if err == nil && wanted {
+	switch {
+	case err != nil:
+	case wanted:
 		err = c.save(stored, fresh)
+	default:
+		k.unsaved, k.savedAt = false, c.syncedAt // ask again after the next sync
 	}
 	k.problem = ""
 	if err != nil {
@@ -207,9 +211,13 @@ func (c *core) drop(stillWanted bool) error {
 	if stillWanted {
 		method = "clear"
 	}
+	had := c.copy.about != nil
 	_, err := storage(method)
 	c.copy = keeper{}
-	return err
+	if err != nil && had {
+		return &bridge.Error{Code: "storage", Err: err}
+	}
+	return nil // a browser that stores nothing refuses this as well
 }
 
 // copyState is what the page for offline access shows.
@@ -278,14 +286,14 @@ func (c *core) contact(ctx context.Context) (*standing, error) {
 		}
 		return api.Status{Initialized: true}, err
 	})
-	if c.lost = client.IsUnreachable(err); err != nil {
+	if c.lost = err != nil; err != nil {
 		return nil, err
 	}
 	out := &standing{SignedIn: info.UserID != "", Initialized: status.Initialized, Email: info.Email}
 	c.met = out.SignedIn
 	switch {
 	case !out.SignedIn && status.Holds:
-		err = c.drop(true)
+		c.drop(true) // if this fails, there is another try the next time
 		c.vault, c.syncedAt = nil, 0
 	case !out.SignedIn:
 	case c.vault != nil && c.vault.State.UserID == info.UserID:
@@ -294,7 +302,7 @@ func (c *core) contact(ctx context.Context) (*standing, error) {
 		c.vault, c.syncedAt, c.copy.base = client.Resume(c.api, info), 0, false
 	}
 	out.Unlocked, out.Copy = c.vault != nil && c.vault.Unlocked(), c.copy.about
-	return out, err
+	return out, nil
 }
 
 // reach makes sure of the server and the session before a call relies on them. While

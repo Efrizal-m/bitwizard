@@ -33,10 +33,11 @@ addEventListener('activate', (event) => {
   })());
 });
 
-// The page asks whether everything is here. A browser that needs room may have removed it.
+// The page asks which version this is, and whether all of it is here: a browser that needs
+// room may have removed something.
 addEventListener('message', (event) => {
-  const [port] = event.ports;
-  event.waitUntil(fill().then(() => port.postMessage(''), (err) => port.postMessage(String(err))));
+  const answer = (problem) => event.ports[0].postMessage({ directory: DIRECTORY, problem });
+  event.waitUntil(fill().then(() => answer(''), (err) => answer(String(err))));
 });
 
 /** The server's page if there is one, so that a new version is in use at once. */

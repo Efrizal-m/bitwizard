@@ -14,6 +14,23 @@ addEventListener('appinstalled', () => { installer = null; });
 const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const onAppleTouch = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
+/** Asks a service worker for the version of the page that it has, and has it complete that. */
+const ask = (worker) => new Promise((resolve) => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = ({ data }) => resolve(data);
+  worker.postMessage('complete?', [port2]);
+});
+
+/** Tells when the browser has another version of the page than the one that is open. */
+export function onNewVersion(tell) {
+  const { serviceWorker } = navigator;
+  serviceWorker?.addEventListener('controllerchange', async () => {
+    if (!serviceWorker.controller) return;
+    const { directory } = await ask(serviceWorker.controller);
+    if (!import.meta.url.includes(`${directory}/`)) tell();
+  });
+}
+
 /** Has the browser keep the page itself, and resolves once it opens without the server. */
 export async function keepPage() {
   const registration = await navigator.serviceWorker.register(scriptURL('offline'));
@@ -26,11 +43,7 @@ export async function keepPage() {
     worker.addEventListener('statechange', look);
     look();
   });
-  const problem = await new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = ({ data }) => resolve(data);
-    worker.postMessage('complete?', [port2]);
-  });
+  const { problem } = await ask(worker);
   if (problem) throw new Error(problem);
 }
 

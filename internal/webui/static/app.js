@@ -15,7 +15,7 @@ import { healthPage } from './health.js';
 import { twoFactorPage } from './two-factor-page.js';
 import { backupPage } from './backup-page.js';
 import { exportPage, importPage } from './transfer-page.js';
-import { forgetPage, keepPage, offlinePage } from './offline-page.js';
+import { forgetPage, keepPage, offlinePage, onNewVersion } from './offline-page.js';
 
 const LOCK_AFTER = 15 * 60_000;
 const RESYNC_AFTER = 60_000;
@@ -33,6 +33,7 @@ let lastActivity = Date.now();
 let worker = null; // what the present worker has found: a copy here, and an answer from the server
 let shownHash = '';
 let failed = false; // the right page could not be shown
+let outdated = false; // the browser has a newer version of this page
 let ticket = 0;
 let noticeTimer = 0;
 
@@ -229,8 +230,12 @@ const app = {
       if (!index) await admitted();
       await app.vault.call('logout');
     } catch (err) {
-      if (err.code !== 'unauthorized') {
+      if (!['unauthorized', 'storage'].includes(err.code)) {
         app.report(err);
+        return;
+      }
+      if (err.code === 'storage') {
+        leave('Kamu sudah keluar, tetapi salinan di perangkat ini tidak bisa dihapus. Hapus data situs ini lewat setelan browser.');
         return;
       }
     }
@@ -306,8 +311,10 @@ async function guard(work) {
   try {
     return await work;
   } catch (err) {
-    if (err.code !== 'unauthorized') throw err;
-    restart(explain(err));
+    // An open vault that is locked all of a sudden was the copy of another account.
+    if (err.code === 'unauthorized') restart(explain(err));
+    else if (err.code === 'locked' && index) restart();
+    else throw err;
     err.code = 'reset'; // already dealt with; callers stay quiet about it
     throw err;
   }
@@ -332,6 +339,10 @@ function lock(message) {
   if (!index) return;
   if (app.detached) {
     restart(message);
+    return;
+  }
+  if (outdated) {
+    location.reload();
     return;
   }
   close();
@@ -383,6 +394,10 @@ function retry() {
 }
 setInterval(retry, RETRY_EVERY);
 addEventListener('online', retry);
+
+// On a phone the page can stay open for weeks. It changes over to a new version the next time
+// that the vault gets locked.
+onNewVersion(() => { outdated = true; });
 
 // Leaving the page destroys the vault, so the back button cannot bring it back open.
 addEventListener('pagehide', () => {
@@ -524,9 +539,13 @@ async function standBy(message, remark) {
     at = await mine.server;
   } catch (err) {
     if (mine !== worker || err.code === 'reset') return;
-    if (err.code === 'unreachable') app.server = 'lost';
-    if (!remark) failureScreen(app, explain(err), 'Coba lagi', () => start(message));
-    else if (opensAlone(app.stored)) remark(`Server tidak terjangkau. Yang akan terbuka salinan dari ${formatRecent(app.stored.synced_at)}, dan hanya bisa dibaca.`);
+    app.server = 'lost';
+    if (!remark) {
+      failureScreen(app, explain(err), 'Coba lagi', () => start(message));
+    } else if (opensAlone(app.stored)) {
+      const reason = err.code === 'unreachable' ? 'Server tidak terjangkau.' : explain(err);
+      remark(`${reason} Yang akan terbuka salinan dari ${formatRecent(app.stored.synced_at)}, dan hanya bisa dibaca.`);
+    }
     return;
   }
   if (mine !== worker) return;
@@ -571,6 +590,7 @@ async function admitted() {
 /** Leaves whatever is open, and starts from the beginning. */
 function restart(message) {
   close();
+  if (app.detached) history.replaceState(null, '', '#/'); // the server may not have that item
   app.detached = false;
   app.vault.reset();
   start(message);

@@ -146,6 +146,21 @@ password yang bocor. Lalu ganti juga password akun-akun terpenting di dalam vaul
 Akun Google juga bisa terkunci atau hilang. Sebulan sekali, simpan file ekspor terenkripsi ke USB lewat
 Akun, Ekspor. File ekspor punya password sendiri, yang sebaiknya dicatat bersama master password.
 
+## Kalau server hilang dan tidak ada backup
+
+Perangkat yang memakai akses offline masih menyimpan salinan vault. Selama perangkat itu tidak keluar dari
+BitWizard, salinannya tidak hilang walaupun servernya diganti:
+
+1. Siapkan server baru di **alamat yang sama**, karena browser hanya memberikan salinan itu ke alamat asalnya.
+2. Buka alamat itu di perangkat yang menyimpan salinan. Halaman pertamanya menawarkan **Buka salinan**.
+3. Buka dengan master password lama, lalu simpan isinya ke file lewat Akun, Ekspor.
+4. Tekan **Tutup**, buat akun baru, lalu masukkan file itu lewat Akun, Impor.
+
+Kalau server dipulihkan dari backup yang lebih lama daripada salinannya, BitWizard memberi tahu ada berapa item
+yang tidak ada di server. Caranya sama, mulai dari Akun, Akses offline.
+
+Ini jalan terakhir. Browser boleh menghapus salinannya sewaktu-waktu, jadi tetap hubungkan Google Drive.
+
 ## Kalau ada masalah
 
 | Pesan atau gejala | Penyebab dan jalan keluar |

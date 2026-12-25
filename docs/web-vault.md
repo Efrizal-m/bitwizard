@@ -11,6 +11,7 @@ di-compile ke WebAssembly.
 | Inti vault | `cmd/webvault`, memakai `internal/client` | Turunan kunci, enkripsi, sinkronisasi, generator. Satu-satunya yang memegang vault key. |
 | Worker | `internal/webui/static/worker.js` | Menjalankan inti vault di Web Worker, terpisah dari halaman. |
 | Halaman | `internal/webui/static/*.js` | Menampilkan data dan meneruskan perintah ke worker. |
+| Service worker | `internal/webui/static/sw.js` | Membuka halaman saat server tidak menjawab. Hanya terpasang kalau akses offline aktif. |
 | Penyaji | `internal/webui/webui.go` | Menyajikan file yang di-embed, lengkap dengan header keamanannya. |
 
 `make web` membangun modul WebAssembly ke `internal/webui/static/gen`, dan `make build` menjalankannya
@@ -27,8 +28,8 @@ ikut di-build.
   saat item itu dibuka atau disalin.
 - **Token sesi** disimpan browser dalam cookie `HttpOnly` dan `SameSite=Strict`, sehingga tidak bisa
   dibaca skrip mana pun. Lewat HTTPS, cookie itu juga `Secure` dan berawalan `__Host-`.
-- **Penyimpanan browser** (localStorage, IndexedDB) tidak dipakai. Setelah halaman dimuat ulang, vault
-  diambil lagi dari server dan master password diminta kembali.
+- **Penyimpanan browser** tidak dipakai, kecuali kalau kamu menyalakan [akses offline](#akses-offline).
+  Setelah halaman dimuat ulang, vault diambil lagi dari server dan master password diminta kembali.
 - **File impor, ekspor, dan backup** dibuka dan ditulis di worker. Server hanya menerima item yang sudah
   dienkripsi. Pengecualiannya pemulihan: isi backup dikirim ke server baru setelah dibuka, tetapi isinya
   sama dengan yang memang disimpan server, yaitu item yang masih terenkripsi.
@@ -43,6 +44,39 @@ ikut di-build.
 Clipboard dibersihkan 30 detik setelah menyalin. Browser hanya mengizinkannya saat halaman sedang
 aktif, jadi bila kamu sedang di aplikasi lain, pembersihan dilakukan begitu kamu kembali. Riwayat
 clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari browser.
+
+## Akses offline
+
+Di Akun, Akses offline, kamu bisa menyimpan salinan vault di browser yang sedang dipakai. Sesudah itu
+BitWizard bisa dibuka di perangkat itu saat server mati atau perangkatnya tidak tersambung. Fitur ini mati
+sampai kamu menyalakannya, dan berlaku per browser.
+
+- **Yang disimpan** ada dua. Halaman BitWizard, oleh service worker, dan salinan vault, di IndexedDB.
+  Salinan itu sama dengan yang ada di server: email, vault key yang terbungkus, dan item yang terenkripsi.
+- **Membukanya** tetap butuh master password. Verifikasi dua langkah tidak ikut ditanyakan, karena itu urusan
+  server. Jadi orang yang memegang perangkatnya bisa menebak master password tanpa batas percobaan, dan yang
+  menahannya hanya Argon2id dan master password yang kuat.
+- **Isinya hanya bisa dibaca**, disalin, dan diekspor. Kode verifikasi dan kesehatan password tetap berjalan.
+  Mengubah item menunggu sampai server terjangkau, jadi tidak pernah ada dua versi yang harus digabung.
+- **Halaman menandai** kalau yang tampil adalah salinan, dan dari kapan. Server dicoba lagi setiap 30 detik.
+- **Kalau server terjangkau**, halamannya selalu diambil dari server, supaya versi baru langsung dipakai. Vault
+  dibuka dari salinan, lalu disamakan dengan server sebelum ditampilkan. Kalau server butuh lebih dari
+  1,5 detik, salinannya tampil lebih dulu.
+
+Salinan dihapus saat kamu keluar di perangkat itu, atau saat kamu menekan Hapus salinan. Kalau perangkat itu
+dikeluarkan dari perangkat lain, sesinya kedaluwarsa, atau master password diganti di perangkat lain, salinannya
+dihapus begitu perangkat itu menghubungi server. Sebelum itu, salinannya masih bisa dibuka dengan master password
+yang lama.
+
+Ada satu pengecualian: salinan tidak dihapus dan tidak ditimpa kalau isinya tidak semuanya ada di server, misalnya
+karena server dipasang ulang atau dipulihkan dari backup yang lebih lama. Salinan itu bisa jadi satu-satunya yang
+tersisa. Halaman masuk menawarkan untuk membukanya, dan isinya bisa diekspor lalu diimpor ke server yang baru. Untuk
+memutuskan ini, server punya nama acak untuk databasenya, dan menjawab apakah ia memegang database itu sampai
+revisi tertentu.
+
+Browser boleh menghapus salinan ini sendiri, misalnya saat ruang penyimpanan hampir habis. Safari menghapusnya
+kalau BitWizard tidak dibuka selama 7 hari, kecuali BitWizard sudah ditambahkan ke Layar Utama. Akses offline butuh
+HTTPS, atau alamat `localhost` lewat terowongan SSH.
 
 ## Password lama
 
@@ -106,7 +140,7 @@ Penilaian yang sama berlaku untuk master password baru dan password ekspor.
   Untuk akun terpenting, seperti email dan akun Google yang menyimpan backup, aplikasi autentikator
   terpisah tetap lebih aman.
 - Peringatan backup yang gagal hanya tampil di dalam aplikasi. Belum ada email atau notifikasi.
-- Vault belum bisa dibuka tanpa koneksi ke server. CLI dan [ekstensi](ekstensi.md) bisa.
+- Salinan offline di browser hanya bisa dibaca, dan bukan pengganti [backup](backup.md).
 
 ## Pengujian
 

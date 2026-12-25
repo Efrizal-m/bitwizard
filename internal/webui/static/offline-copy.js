@@ -4,8 +4,12 @@
 //
 // The database exists for as long as a copy is wanted, even while there is none in it.
 
+// To be raised when a page of an older version could not read the records any more. That
+// page then finds no copy instead of a broken one.
+const VERSION = 1;
+
 const open = (create) => new Promise((resolve, reject) => {
-  const request = indexedDB.open('bitwizard', 1);
+  const request = indexedDB.open('bitwizard', VERSION);
   let absent = false;
   request.onupgradeneeded = () => {
     if (create) {

@@ -128,16 +128,25 @@ test('does not wait for a server that never answers, nor believe a proxy without
 
   // A machine that is off or behind a dead tunnel: connections open, and nothing comes.
   const open = new Set();
-  const silent = createServer((socket) => { open.add(socket); socket.on('error', () => {}); });
+  const asked = [];
+  const silent = createServer((socket) => {
+    open.add(socket);
+    socket.on('error', () => {});
+    socket.on('data', (data) => asked.push(data.toString().split('\r\n')[0]));
+  });
   await new Promise((resolve) => { silent.listen(server.port, '127.0.0.1', resolve); });
   const before = Date.now();
-  await page.reload();
+  const loaded = page.waitForEvent('load', { timeout: 20_000 }).then(() => console.log(`load after ${Date.now() - before} ms`), () => console.log('no load event'));
+  await page.reload({ waitUntil: 'commit' });
+  console.log(`commit after ${Date.now() - before} ms`);
   await unlock(page);
   await expect(strip(page)).toContainText('Menghubungi server. Ini salinan dari');
   expect(Date.now() - before).toBeLessThan(15_000);
   await openItem(page, 'Wifi'); // while the page is still waiting for an answer
   expect(await revealed(page)).toBe('rumah-12345');
   await expect(strip(page)).toContainText('Server tidak terjangkau', { timeout: 30_000 });
+  await loaded;
+  console.log(asked.join('\n'));
   for (const socket of open) socket.destroy();
   await new Promise((resolve) => { silent.close(resolve); });
 
@@ -408,10 +417,25 @@ test('keeps the newest version of the page that it has seen', async ({ server, b
   await page.reload();
   expect(await version()).toBe('1'); // at once, not only the next time
   await unlock(page);
-  await expect.poll(async () => (await stored(page)).caches).toEqual([`bitwizard /assets/${front.name}`]);
+  const newest = () => expect.poll(async () => (await stored(page)).caches).toEqual([`bitwizard /assets/${front.name}`]);
+  await newest();
+
+  // A window that stays open changes over when it gets locked.
+  front.version = '2';
+  await page.getByRole('button', { name: 'Kunci', exact: true }).click();
+  await unlock(page);
+  await openItem(page, 'Wifi');
+  await newest();
+  expect(await version()).toBe('1');
+  await page.getByRole('button', { name: 'Kunci', exact: true }).click();
+  await expect(page.getByText('Vault terkunci.')).toBeVisible();
+  await expect.poll(version).toBe('2');
+  await unlock(page);
+  await openItem(page, 'Wifi');
+
   await front.stop();
   await page.reload();
-  expect(await version()).toBe('1');
+  expect(await version()).toBe('2');
   await unlock(page);
   await openItem(page, 'Wifi');
   expect(complaints).toEqual([]);

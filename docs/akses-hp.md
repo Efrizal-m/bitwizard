@@ -34,8 +34,12 @@ buka [daftar mesin](https://login.tailscale.com/admin/machines), klik menu di ba
 ## 3. Di HP dan laptop
 
 1. Pasang aplikasi Tailscale dan masuk dengan akun yang sama.
-2. Buka alamat dari langkah 1 di browser, lalu masuk ke BitWizard.
-3. Tambahkan halamannya ke layar utama lewat menu browser, supaya mudah dibuka.
+2. Buka alamat dari langkah 1 di browser, lalu tambahkan halamannya ke layar utama. Di iPhone lewat menu Bagikan
+   di Safari, di Android lewat menu Chrome.
+3. Buka BitWizard dari ikon di layar utama, lalu masuk. Di iPhone, ikon itu punya penyimpanan sendiri, jadi
+   masuknya di sana, bukan di Safari.
+4. Supaya vault tetap bisa dibuka saat server mati atau HP tidak ada sinyal, buka Akun, **Akses offline**, lalu
+   tekan **Simpan salinan**. Coba sekali: matikan Tailscale dan data seluler, lalu buka BitWizard lagi.
 
 Di laptop, alamat ini menggantikan terowongan SSH. Terowongan tetap bisa dipakai sebagai cadangan.
 CLI memakai alamat yang sama:
@@ -46,11 +50,15 @@ bwz login --server https://bitwizard.nama-jaringan.ts.net --email kamu@example.c
 
 ## Kalau HP hilang
 
-1. Hapus HP itu dari [daftar mesin Tailscale](https://login.tailscale.com/admin/machines). Sejak itu HP
+1. Di BitWizard, buka Akun, Perangkat, lalu keluarkan HP itu.
+2. Hapus HP itu dari [daftar mesin Tailscale](https://login.tailscale.com/admin/machines). Sejak itu HP
    tidak bisa lagi mencapai server.
-2. Di BitWizard, buka Akun, Perangkat, lalu keluarkan HP itu.
 3. Kalau vault mungkin sedang terbuka saat HP hilang, ganti master password dan password akun-akun
    terpenting.
+
+Kalau akses offline aktif di HP itu, salinan vault-nya masih tersimpan di sana. Salinan itu terenkripsi, dan
+terhapus sendiri hanya kalau HP itu sempat menghubungi server setelah langkah 1. Kalau master password-mu pendek
+atau mudah ditebak, anggap isinya bisa terbuka, dan ganti juga password di dalamnya.
 
 ## Siapa yang bisa melihat apa
 
@@ -68,6 +76,7 @@ bwz login --server https://bitwizard.nama-jaringan.ts.net --email kamu@example.c
 | Gejala | Yang perlu diperiksa |
 |---|---|
 | Halaman tidak terbuka di HP | Tailscale di HP harus aktif dan memakai akun yang sama. |
+| Muncul "Server tidak terjangkau. Ini salinan dari ..." | Sama seperti di atas, atau servernya mati. Yang tampil salinan di HP. Tekan **Sambungkan** setelah diperbaiki. |
 | Pertama kali dibuka terasa lama atau gagal | Sertifikat baru dibuat saat alamat pertama kali dipakai. Tunggu satu menit, lalu coba lagi. |
 | Tiba-tiba putus setelah berbulan-bulan | Key server kedaluwarsa. Jalankan `bitwizard-tailscale` lagi, lalu matikan key expiry. |
 | Skrip bilang server sudah membagikan hal lain | Kamu sudah memakai Tailscale Serve untuk aplikasi lain. Ikuti perintah yang ditampilkan untuk memakai port 8443. |
