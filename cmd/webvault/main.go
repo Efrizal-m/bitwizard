@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/bridge"
 	"github.com/Efrizal-m/bitwizard/internal/client"
 	"github.com/Efrizal-m/bitwizard/internal/strength"
@@ -121,7 +122,10 @@ type args struct {
 	ClientID     string             `json:"client_id"`
 	ClientSecret string             `json:"client_secret"`
 	File         string             `json:"file"`
-	WithDrive    bool               `json:"with_drive"`
+	TakeOver     bool               `json:"take_over"`
+	Kind         string             `json:"kind"`
+	Channel      api.NotifyChannel  `json:"channel"`
+	Zone         string             `json:"zone"`
 }
 
 // twoFactorSecret is a new secret in the forms that the page shows it in.
@@ -138,7 +142,12 @@ func (c *core) newTwoFactorSecret() (*twoFactorSecret, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &twoFactorSecret{Secret: secret, Text: totp.Encode(secret), URL: url}
+	return &twoFactorSecret{Secret: secret, Text: totp.Encode(secret), URL: url, QR: drawn(rows)}, nil
+}
+
+// drawn writes the rows of a QR code as 0 and 1.
+func drawn(rows [][]bool) []string {
+	var out []string
 	for _, row := range rows {
 		line := make([]byte, len(row))
 		for x, dark := range row {
@@ -147,9 +156,38 @@ func (c *core) newTwoFactorSecret() (*twoFactorSecret, error) {
 				line[x] = '1'
 			}
 		}
-		out.QR = append(out.QR, string(line))
+		out = append(out, string(line))
+	}
+	return out
+}
+
+// channels is the state of the notifications, with the link to a new bot as a QR code.
+type channels struct {
+	*api.NotifyStatus
+	QR []string `json:"qr,omitempty"`
+}
+
+func withQR(status *api.NotifyStatus, err error) (*channels, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := &channels{NotifyStatus: status}
+	if p := status.Pending; p != nil && p.Kind == api.NotifyTelegram {
+		rows, err := client.QRCode(p.URL)
+		if err != nil {
+			return nil, err
+		}
+		out.QR = drawn(rows)
 	}
 	return out, nil
+}
+
+// askNotify makes a request about notifications that does not need the vault.
+func (c *core) askNotify(ask func() (api.NotifyStatus, error)) (*channels, error) {
+	return away(c, func() (*channels, error) {
+		status, err := ask()
+		return withQR(&status, err)
+	})
 }
 
 // backupInfo tells what is in a backup file.
@@ -247,7 +285,7 @@ func (c *core) answer(ctx context.Context, method string, a args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return describe(b), client.Recover(ctx, c.api, b, a.Token, a.WithDrive)
+		return describe(b), client.Recover(ctx, c.api, b, a.Token, a.TakeOver)
 	case "login":
 		v, err := client.Login(ctx, c.api, a.Email, a.Password, a.Code, a.Device)
 		if err != nil {
@@ -375,6 +413,18 @@ func (c *core) remote(ctx context.Context, method string, a args) (any, error) {
 		return v.ConnectDrive(ctx, a.Password, a.ClientID, a.ClientSecret)
 	case "disconnectDrive":
 		return nil, v.DisconnectDrive(ctx, a.Password)
+	case "notify":
+		return c.askNotify(func() (api.NotifyStatus, error) { return c.api.Notify(ctx) })
+	case "connectNotify":
+		return withQR(v.ConnectNotify(ctx, a.Password, a.Channel, a.Zone))
+	case "confirmNotify":
+		return c.askNotify(func() (api.NotifyStatus, error) { return c.api.ConfirmNotify(ctx, a.Code) })
+	case "cancelNotify":
+		return c.askNotify(func() (api.NotifyStatus, error) { return c.api.CancelNotify(ctx) })
+	case "testNotify":
+		return c.askNotify(func() (api.NotifyStatus, error) { return c.api.TestNotify(ctx, a.Kind) })
+	case "disconnectNotify":
+		return withQR(v.DisconnectNotify(ctx, a.Password, a.Kind))
 	case "readImport":
 		c.pending = nil
 		// Only an up-to-date vault can tell what is new. This matters most for a second

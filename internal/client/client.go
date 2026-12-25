@@ -103,7 +103,7 @@ func IsUnreachable(err error) bool {
 
 const (
 	normalLimit = 30 * time.Second
-	// slowLimit is for requests that carry a whole vault or wait for Google.
+	// slowLimit is for requests that carry a whole vault or wait for another service.
 	slowLimit = 6 * time.Minute
 )
 
@@ -178,6 +178,30 @@ func (a *API) BackupNow(ctx context.Context) (api.BackupStatus, error) {
 func (a *API) LatestBackup(ctx context.Context) (api.BackupFile, error) {
 	var out api.BackupFile
 	return out, a.doSlow(ctx, methodGet, api.Prefix+"/backup/latest", nil, &out)
+}
+
+// Notify describes the channels that notifications go through.
+func (a *API) Notify(ctx context.Context) (api.NotifyStatus, error) {
+	var out api.NotifyStatus
+	return out, a.do(ctx, methodGet, api.Prefix+"/notify", nil, &out)
+}
+
+// ConfirmNotify connects the pending channel with the code that has gone out through it.
+func (a *API) ConfirmNotify(ctx context.Context, code string) (api.NotifyStatus, error) {
+	var out api.NotifyStatus
+	return out, a.do(ctx, methodPost, api.Prefix+"/notify/confirm", api.ConfirmNotifyRequest{Code: code}, &out)
+}
+
+// CancelNotify gives up on the pending channel.
+func (a *API) CancelNotify(ctx context.Context) (api.NotifyStatus, error) {
+	var out api.NotifyStatus
+	return out, a.do(ctx, methodPost, api.Prefix+"/notify/cancel", nil, &out)
+}
+
+// TestNotify makes the server send a message now. The answer tells how that went.
+func (a *API) TestNotify(ctx context.Context, kind string) (api.NotifyStatus, error) {
+	var out api.NotifyStatus
+	return out, a.doSlow(ctx, methodPost, api.Prefix+"/notify/test", api.NotifyKindRequest{Kind: kind}, &out)
 }
 
 // State is what a client keeps on disk between runs: where it is logged in, and an

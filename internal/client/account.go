@@ -69,6 +69,32 @@ func (v *Vault) ConnectDrive(ctx context.Context, password, clientID, clientSecr
 	return &out, err
 }
 
+// ConnectNotify starts connecting a channel for notifications. The owner finishes it with
+// the code that has gone out through it, or by opening the Telegram bot through the link in
+// the answer. zone is the time zone that messages give the time in.
+func (v *Vault) ConnectNotify(ctx context.Context, password string, channel api.NotifyChannel, zone string) (*api.NotifyStatus, error) {
+	proof, err := v.confirm(password)
+	if err != nil {
+		return nil, err
+	}
+	defer vaultcrypto.Zero(proof)
+	var out api.NotifyStatus
+	err = v.API.doSlow(ctx, methodPost, api.Prefix+"/notify", api.ConnectNotifyRequest{AuthKey: proof, Zone: zone, Channel: channel}, &out)
+	return &out, err
+}
+
+// DisconnectNotify ends the use of a channel, after a last message through it.
+func (v *Vault) DisconnectNotify(ctx context.Context, password, kind string) (*api.NotifyStatus, error) {
+	proof, err := v.confirm(password)
+	if err != nil {
+		return nil, err
+	}
+	defer vaultcrypto.Zero(proof)
+	var out api.NotifyStatus
+	err = v.API.doSlow(ctx, methodPost, api.Prefix+"/notify/disconnect", api.DisconnectNotifyRequest{AuthKey: proof, Kind: kind}, &out)
+	return &out, err
+}
+
 // DisconnectDrive ends the connection to Google Drive. Backups that are there stay.
 func (v *Vault) DisconnectDrive(ctx context.Context, password string) error {
 	proof, err := v.confirm(password)

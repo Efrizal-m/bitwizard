@@ -27,6 +27,7 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/backup"
 	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/notify"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
@@ -55,8 +56,10 @@ type Config struct {
 	Store *store.Store
 	// Ring encrypts the secrets that the server has to read back.
 	Ring *keyring.Ring
-	// Backup makes the server's backups. It shares Store and Ring.
+	// Backup makes the server's backups, and Notify tells the owner what happens. Both
+	// share Store and Ring.
 	Backup  *backup.Runner
+	Notify  *notify.Notifier
 	Logger  *slog.Logger
 	Version string
 	// TrustProxy makes the server take the client address and scheme from
@@ -76,6 +79,7 @@ type Server struct {
 	st          *store.Store
 	ring        *keyring.Ring
 	backup      *backup.Runner
+	notify      *notify.Notifier
 	log         *slog.Logger
 	version     string
 	trustProxy  bool
@@ -92,12 +96,12 @@ type Server struct {
 // New prepares a server on top of an open store.
 func New(ctx context.Context, cfg Config) (*Server, error) {
 	s := &Server{
-		st: cfg.Store, ring: cfg.Ring, backup: cfg.Backup, log: cfg.Logger, version: cfg.Version, trustProxy: cfg.TrustProxy,
-		web: cfg.Web, crossOrigin: http.NewCrossOriginProtection(),
+		st: cfg.Store, ring: cfg.Ring, backup: cfg.Backup, notify: cfg.Notify, log: cfg.Logger, version: cfg.Version,
+		trustProxy: cfg.TrustProxy, web: cfg.Web, crossOrigin: http.NewCrossOriginProtection(),
 		onSetupDone: cfg.OnSetupDone, now: cfg.Now, dummyHash: randomBytes(sha256.Size),
 	}
-	if s.ring == nil || s.backup == nil {
-		return nil, errors.New("server: Ring and Backup are required")
+	if s.ring == nil || s.backup == nil || s.notify == nil {
+		return nil, errors.New("server: Ring, Backup and Notify are required")
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
@@ -168,6 +172,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+api.Prefix+"/backup/latest", s.auth(s.handleLatestBackup))
 	mux.HandleFunc("POST "+api.Prefix+"/backup/drive", s.auth(s.handleConnectDrive))
 	mux.HandleFunc("POST "+api.Prefix+"/backup/drive/disconnect", s.auth(s.handleDisconnectDrive))
+	mux.HandleFunc("GET "+api.Prefix+"/notify", s.auth(s.handleNotifyStatus))
+	mux.HandleFunc("POST "+api.Prefix+"/notify", s.auth(s.handleConnectNotify))
+	mux.HandleFunc("POST "+api.Prefix+"/notify/confirm", s.auth(s.handleConfirmNotify))
+	mux.HandleFunc("POST "+api.Prefix+"/notify/cancel", s.auth(s.handleCancelNotify))
+	mux.HandleFunc("POST "+api.Prefix+"/notify/test", s.auth(s.handleTestNotify))
+	mux.HandleFunc("POST "+api.Prefix+"/notify/disconnect", s.auth(s.handleDisconnectNotify))
 	mux.HandleFunc("GET "+api.Prefix+"/audit", s.auth(s.handleAudit))
 	mux.HandleFunc("POST "+api.Prefix+"/audit/exported", s.auth(s.handleExported))
 	if s.web != nil {
@@ -273,6 +283,9 @@ type authed struct {
 	session *store.Session
 }
 
+// deviceKey is where a request's context has the name of the device that sent it.
+type deviceKey struct{}
+
 // auth resolves the bearer token or session cookie to a live session before calling next.
 func (s *Server) auth(next func(http.ResponseWriter, *http.Request, authed)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -306,6 +319,7 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, authed)) htt
 				s.log.Error("touch session", "err", err)
 			}
 		}
+		r = r.WithContext(context.WithValue(ctx, deviceKey{}, sess.DeviceName))
 		next(w, r, authed{user: user, session: sess})
 	}
 }
@@ -507,6 +521,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.TOTPSecret != nil {
 		if req.Code == "" {
+			s.notify.PasswordAccepted(context.WithoutCancel(ctx), s.event(r, userID, "", ""))
 			fail(w, http.StatusUnauthorized, api.CodeTOTPRequired, "this account also needs a two-factor code")
 			return
 		}
@@ -518,6 +533,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			s.limiter.fail(ipKey)
 			s.limiter.fail(acctKey)
+			s.notify.PasswordAccepted(context.WithoutCancel(ctx), s.event(r, userID, "", ""))
 			s.audit(r, userID, "two_factor_failed", "")
 			fail(w, http.StatusUnauthorized, api.CodeTOTPInvalid, "wrong code, or one that was used before")
 			return
@@ -839,13 +855,24 @@ func (s *Server) throttled(w http.ResponseWriter, keys ...string) bool {
 	return true
 }
 
-func (s *Server) audit(r *http.Request, userID, typ, detail string) {
-	err := s.st.AddAudit(r.Context(), store.AuditEvent{
+// event describes what a request did.
+func (s *Server) event(r *http.Request, userID, typ, detail string) notify.Event {
+	device, _ := r.Context().Value(deviceKey{}).(string)
+	return notify.Event{Device: device, AuditEvent: store.AuditEvent{
 		UserID: userID, Type: typ, At: s.now().UnixMilli(), IP: s.clientIP(r),
 		UserAgent: cleanText(r.UserAgent(), maxAgentLen, "unknown"), Detail: detail,
-	})
-	if err != nil {
+	}}
+}
+
+// audit writes an event to the log, and lets the owner know if it is about the account and
+// worth it. A client that hangs up right after a request cannot prevent either.
+func (s *Server) audit(r *http.Request, userID, typ, detail string) {
+	ctx, e := context.WithoutCancel(r.Context()), s.event(r, userID, typ, detail)
+	if err := s.st.AddAudit(ctx, e.AuditEvent); err != nil {
 		s.log.Error("write audit event", "type", typ, "err", err)
+	}
+	if userID != "" {
+		s.notify.Tell(ctx, e)
 	}
 }
 
@@ -946,7 +973,7 @@ func queryInt(r *http.Request, name string, fallback int64) (int64, bool) {
 }
 
 // normalizeEmail lower-cases and trims an address and applies a loose sanity check.
-// The address is only an account name here; nothing is ever sent to it.
+// The address is only an account name; notifications have settings of their own.
 func normalizeEmail(raw string) (string, bool) {
 	e := strings.ToLower(strings.TrimSpace(raw))
 	at := strings.IndexByte(e, '@')

@@ -241,7 +241,7 @@ func (r *Runner) run(ctx context.Context, rec *record) error {
 		return err
 	}
 	now := r.Now()
-	file, err := r.seal(snap, conn, now)
+	file, err := r.seal(ctx, snap, conn, now)
 	if err != nil {
 		return err
 	}
@@ -264,12 +264,12 @@ func (r *Runner) run(ctx context.Context, rec *record) error {
 }
 
 // seal turns a snapshot into an encrypted file.
-func (r *Runner) seal(snap *store.Snapshot, conn *api.DriveConnection, now time.Time) ([]byte, error) {
+func (r *Runner) seal(ctx context.Context, snap *store.Snapshot, conn *api.DriveConnection, now time.Time) ([]byte, error) {
 	key, err := r.Ring.Open(keyring.BackupKey(snap.User.ID), snap.User.BackupKey)
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.export(snap, conn, now)
+	out, err := r.export(ctx, snap, conn, now)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +362,13 @@ func (r *Runner) Status(ctx context.Context) (*api.BackupStatus, error) {
 	}
 	out := &api.BackupStatus{
 		LastAt: rec.LastAt, Size: rec.Size, Problem: rec.Problem, ProblemMessage: rec.Message, ProblemSince: rec.Since,
+	}
+	user, err := r.Store.FirstUser(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if user != nil && user.BackupKey == nil {
+		out.Problem = api.CodeBackupNoKey
 	}
 	if conn != nil {
 		out.Drive = api.DriveStatus{Connected: true, Account: conn.Account, LastAt: rec.DriveAt}

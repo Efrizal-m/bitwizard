@@ -2,6 +2,7 @@
 import { h, busy, confirmDialog, formatDay, formatTime } from './dom.js';
 import { form, insistSame, passwordField } from './forms.js';
 import { healthState } from './health.js';
+import { notifyState } from './notify-page.js';
 import { offlineState } from './offline-page.js';
 
 /** The table of contents. Each line fills in its state once the server has answered. */
@@ -22,6 +23,7 @@ export function accountPage(app) {
     if (!status.last_at) return { text: 'Belum ada' };
     return { text: status.drive.connected ? formatTime(status.last_at) : 'Hanya di server ini', bad: !status.drive.connected };
   });
+  const channels = app.refreshChannels().then(notifyState);
   const twoFactor = app.call('twoFactor').then(({ enabled }) => ({ text: enabled ? 'Aktif' : 'Belum aktif' }));
   const devices = app.call('sessions').then((list) => ({ text: `${list.length} masuk` }));
   const offline = offlineState(app);
@@ -33,6 +35,7 @@ export function accountPage(app) {
       line('health', 'Kesehatan password', health),
       line('2fa', 'Verifikasi dua langkah', twoFactor),
       line('backup', 'Backup', backup),
+      line('notify', 'Notifikasi', channels),
       line('offline', 'Akses offline', offline),
       line('import', 'Impor', 'Dari Bitwarden atau browser'),
       line('export', 'Ekspor', 'Ke file'),

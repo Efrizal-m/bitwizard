@@ -189,10 +189,13 @@ func TestScriptsNeverBuildMarkupOrReachOut(t *testing.T) {
 	storage := map[string]*regexp.Regexp{"static/offline-copy.js": regexp.MustCompile(`indexedDB`), "static/sw.js": regexp.MustCompile(`caches\.(?:open|match)`)}
 	outside := regexp.MustCompile(`https?://[a-z][^'"\x60\s]*`)
 	// Nothing is ever loaded from outside; the policy sees to that. These are a name that
-	// happens to look like an address, and a link that the user may follow.
+	// happens to look like an address, links that the user may follow, and an address that
+	// the server may use.
 	known := map[string]bool{
-		"http://www.w3.org/2000/svg":                                      true,
-		"https://github.com/Efrizal-m/bitwizard/blob/main/docs/backup.md": true,
+		"http://www.w3.org/2000/svg":                                          true,
+		"https://github.com/Efrizal-m/bitwizard/blob/main/docs/backup.md":     true,
+		"https://github.com/Efrizal-m/bitwizard/blob/main/docs/notifikasi.md": true,
+		"https://ntfy.sh": true,
 	}
 	err := fs.WalkDir(static, "static", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(name, ".js") || strings.HasPrefix(name, "static/gen/") {

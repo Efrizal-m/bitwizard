@@ -88,14 +88,20 @@ export class Server {
   }
 }
 
-/** A web server with HTTPS, under a certificate that nobody has signed. */
-export async function secureServer(answer) {
+/** A key and a certificate for localhost that nobody has signed. */
+export function selfSigned() {
   const dir = mkdtempSync(join(tmpdir(), 'bitwizard-tls-'));
   const [key, cert] = ['key.pem', 'cert.pem'].map((name) => join(dir, name));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=localhost',
     '-addext', 'subjectAltName=DNS:localhost,DNS:*.example', '-keyout', key, '-out', cert], { stdio: 'ignore' });
-  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, answer);
+  const pair = { key: readFileSync(key), cert: readFileSync(cert) };
   rmSync(dir, { recursive: true });
+  return pair;
+}
+
+/** A web server with HTTPS, under a certificate that nobody has signed. */
+export async function secureServer(answer) {
+  const server = createSecureServer(selfSigned(), answer);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   return {
     port: server.address().port,

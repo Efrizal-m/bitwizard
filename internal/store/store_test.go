@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
@@ -73,6 +74,39 @@ func TestMeta(t *testing.T) {
 	s.DeleteMeta(ctx, "a")
 	if _, err := s.GetMeta(ctx, "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("after delete: %v", err)
+	}
+}
+
+func TestUpdateMetaLosesNoChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.db")
+	var stores [2]*Store // as when a command runs next to the server
+	for i := range stores {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		stores[i] = s
+	}
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			err := stores[i%2].UpdateMeta(ctx, "count", func(old []byte) ([]byte, error) { return append(old, 'x'), nil })
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if v, _ := stores[0].GetMeta(ctx, "count"); len(v) != 40 {
+		t.Errorf("%d of 40 changes are left", len(v))
+	}
+	refuse := errors.New("no")
+	if err := stores[0].UpdateMeta(ctx, "count", func([]byte) ([]byte, error) { return nil, refuse }); !errors.Is(err, refuse) {
+		t.Errorf("err = %v", err)
+	}
+	if v, _ := stores[1].GetMeta(ctx, "count"); len(v) != 40 {
+		t.Errorf("a refused change left %q", v)
 	}
 }
 

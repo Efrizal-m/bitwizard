@@ -22,11 +22,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // notifications give the time where the owner is
 
 	"github.com/Efrizal-m/bitwizard/internal/backup"
 	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/notify"
 	"github.com/Efrizal-m/bitwizard/internal/server"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/webui"
@@ -53,7 +56,10 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const databaseName = "bitwizard.db"
+const (
+	databaseName = "bitwizard.db"
+	keyName      = "server.key"
+)
 
 func dataDirFlag() *string {
 	return flag.String("data-dir", env("BITWIZARD_DATA_DIR", "data"), "directory for the database, the server key, backups and the setup token")
@@ -87,7 +93,15 @@ func disableTwoFactor() error {
 	if err := st.DisableTOTP(ctx, user.ID, now); err != nil {
 		return err
 	}
-	err = st.AddAudit(ctx, store.AuditEvent{UserID: user.ID, Type: "two_factor_disabled", At: now, IP: "server", UserAgent: "bitwizardd", Detail: "disable-2fa"})
+	e := store.AuditEvent{UserID: user.ID, Type: "two_factor_disabled", At: now, IP: "server", UserAgent: "bitwizardd", Detail: "disable-2fa"}
+	err = st.AddAudit(ctx, e)
+	// The running server sends what this leaves in the database.
+	key := filepath.Join(*dataDir, keyName)
+	if _, statErr := os.Stat(key); statErr == nil {
+		if ring, keyErr := keyring.Load(key); keyErr == nil {
+			notify.New(ctx, notify.Config{Store: st, Ring: ring}).Tell(ctx, notify.Event{AuditEvent: e})
+		}
+	}
 	fmt.Printf("Two-factor sign-in is now off for %s. The master password alone is enough to sign in, so turn it on again soon.\n", user.Email)
 	return err
 }
@@ -129,7 +143,7 @@ func serve() error {
 		return err
 	}
 	defer st.Close()
-	ring, err := keyring.Load(filepath.Join(*dataDir, "server.key"))
+	ring, err := keyring.Load(filepath.Join(*dataDir, keyName))
 	if err != nil {
 		return err
 	}
@@ -139,6 +153,9 @@ func serve() error {
 	backups := backup.New(ctx, backup.Config{
 		Store: st, Ring: ring, Dir: filepath.Join(*dataDir, "backups"), Logger: log, Version: version,
 		GoogleURL: os.Getenv("BITWIZARD_TEST_GOOGLE_URL"),
+	})
+	notices := notify.New(ctx, notify.Config{
+		Store: st, Ring: ring, Backups: backups.Status, Logger: log, TelegramURL: os.Getenv("BITWIZARD_TEST_TELEGRAM_URL"),
 	})
 
 	web, err := webui.New()
@@ -151,7 +168,7 @@ func serve() error {
 
 	tokenPath := filepath.Join(*dataDir, "setup-token")
 	srv, err := server.New(ctx, server.Config{
-		Store: st, Ring: ring, Backup: backups, Logger: log, Version: version, TrustProxy: *trustProxy, Web: web,
+		Store: st, Ring: ring, Backup: backups, Notify: notices, Logger: log, Version: version, TrustProxy: *trustProxy, Web: web,
 		OnSetupDone: func() {
 			os.Remove(tokenPath)
 			log.Info("account created; setup is now closed")
@@ -186,8 +203,9 @@ func serve() error {
 		ErrorLog:          slog.NewLogLogger(handler, slog.LevelWarn),
 	}
 	go srv.RunMaintenance(ctx, time.Hour)
-	backupsDone := make(chan struct{})
-	go func() { backups.Loop(ctx); close(backupsDone) }()
+	var loops sync.WaitGroup
+	loops.Go(func() { backups.Loop(ctx) })
+	loops.Go(func() { notices.Loop(ctx) })
 
 	errc := make(chan error, 1)
 	go func() {
@@ -208,7 +226,7 @@ func serve() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err = httpServer.Shutdown(shutdownCtx)
-	<-backupsDone // it stops with ctx; the database must not close under it
+	loops.Wait() // they stop with ctx; the database must not close under them
 	return err
 }
 

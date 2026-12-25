@@ -123,16 +123,18 @@ export function createIndex(app) {
   }
 
   /**
-   * Warns when backups fail or the server has lost something, because nobody goes to look
-   * for that. Without a backup outside the server there is a quieter reminder below the
-   * list, once there is something to lose.
+   * Warns when backups or notifications fail or the server has lost something, because
+   * nobody goes to look for that. Without a backup outside the server there is a quieter
+   * reminder below the list, once there is something to lose.
    */
   function renderAlerts() {
     const { backup } = app;
+    const silent = app.channels?.channels.find((c) => c.problem);
     const alert = (text, href) => h('div', { class: 'alert' }, h('span', {}, text), h('a', { class: 'quiet', href }, 'Periksa'));
     alerts.replaceChildren(...[
       !app.detached && app.stored?.missing && alert(`${app.stored.missing} item di perangkat ini tidak ada di server.`, '#/account/offline'),
       backup?.problem && alert(backup.problem_since ? `Backup gagal sejak ${formatDay(backup.problem_since)}.` : 'Backup belum berjalan.', '#/account/backup'),
+      silent && alert(`Notifikasi gagal terkirim sejak ${formatDay(silent.problem_since)}.`, '#/account/notify'),
     ].filter(Boolean));
     foot.querySelector('.reminder')?.remove();
     if (backup && !backup.problem && !backup.drive.connected && app.items.length) {

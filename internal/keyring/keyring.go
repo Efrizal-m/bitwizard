@@ -1,5 +1,6 @@
 // Package keyring protects the few secrets the server has to read back itself: the one
-// behind two-factor codes, the key for backups and the connection to Google Drive.
+// behind two-factor codes, the key for backups, the connection to Google Drive, and what it
+// takes to send notifications.
 //
 // They are stored in the database encrypted with a key from a separate file. A copy of
 // the database alone therefore does not reveal them. Whoever controls the server can
@@ -19,7 +20,10 @@ import (
 const label = "bitwizard/v1/server-secret"
 
 // The names of the secrets.
-const Drive = "drive"
+const (
+	Drive  = "drive"
+	Notify = "notify"
+)
 
 func TOTP(userID string) string      { return "totp:" + userID }
 func BackupKey(userID string) string { return "backup-key:" + userID }
