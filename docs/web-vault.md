@@ -49,6 +49,7 @@ clipboard milik sistem operasi atau keyboard HP tidak bisa dibersihkan dari brow
 Saat password sebuah item diganti, yang lama pindah ke bagian "Password lama" di item itu. Yang disimpan
 lima terakhir, dari web vault, ekstensi, maupun CLI. Dari sana password lama bisa dilihat, disalin, atau
 dipakai lagi, misalnya kalau situsnya ternyata menolak password yang baru. "Hapus semuanya" membuangnya.
+Di CLI, hal yang sama ada di `bwz history`.
 
 Riwayat ini bagian dari item, jadi ikut terenkripsi, ikut di-backup, dan ikut dalam impor dan ekspor
 Bitwarden. Klien yang lebih lama dari fitur ini, yaitu ekstensi sebelum versi 0.5.0 dan `bwz` yang belum
