@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import { test, expect, watch, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, email, master } from './helpers.js';
+import { test, expect, watch, visit, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, email, master } from './helpers.js';
 
 test('creates the account, stores a login, locks and unlocks', async ({ page, server }) => {
-  await page.goto(server.url);
+  await visit(page, server);
   const submit = page.getByRole('button', { name: 'Buat akun' });
   await page.getByLabel('Token setup').fill('salah');
   await page.getByLabel('Email').fill(email);

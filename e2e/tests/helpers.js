@@ -131,8 +131,19 @@ export function watch(page, server) {
 
 export { expect };
 
+/**
+ * Opens the vault in a new page. Its Cross-Origin-Opener-Policy moves it to a process of
+ * its own, and every now and then Playwright's Firefox misses that: the vault is on the
+ * screen, but Playwright still sees the empty page from before. A second try works,
+ * because the page has moved by then. (A bare page with only that header does the same.)
+ */
+export async function visit(page, { url }) {
+  if (test.info().project.use.defaultBrowserType !== 'firefox') await page.goto(url);
+  else await page.goto(url, { timeout: 5000 }).catch(() => page.goto(url));
+}
+
 export async function createAccount(page, server) {
-  await page.goto(server.url);
+  await visit(page, server);
   await page.getByLabel('Token setup').fill(server.token);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(master);
@@ -142,7 +153,7 @@ export async function createAccount(page, server) {
 }
 
 export async function signIn(page, server, password = master) {
-  await page.goto(server.url);
+  await visit(page, server);
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Master password').fill(password);
   await page.getByRole('button', { name: 'Masuk' }).click();

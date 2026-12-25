@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
-import { test, expect, watch, Server, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
+import { test, expect, watch, visit, Server, createAccount, signIn, unlock, toList, openAccount, openItem, addLogin, revealed, totp, email, master } from './helpers.js';
 import { FakeGoogle, clientID, clientSecret } from './google.js';
 
 const fixture = join(import.meta.dirname, '..', '..', 'internal', 'client', 'testdata', 'bitwarden.json');
@@ -147,7 +147,7 @@ test('backs up to Google Drive, and a new server takes over from there', async (
   const context = await browser.newContext(contextOptions);
   const other = await context.newPage();
   const complaints = watch(other, next);
-  await other.goto(next.url);
+  await visit(other, next);
   await other.getByRole('button', { name: 'Pulihkan dari backup' }).click();
   await other.getByLabel('Token setup').fill(next.token);
   await other.getByLabel('File backup').setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('bukan backup') });
@@ -182,7 +182,7 @@ test('backs up to Google Drive, and a new server takes over from there', async (
   const third = await Server.another({ BITWIZARD_TEST_GOOGLE_URL: google.url });
   const rehearsal = await browser.newContext(contextOptions);
   const spare = await rehearsal.newPage();
-  await spare.goto(third.url);
+  await visit(spare, third);
   await spare.getByRole('button', { name: 'Pulihkan dari backup' }).click();
   await spare.getByLabel('Token setup').fill(third.token);
   await spare.getByLabel('File backup').setInputFiles(file);
