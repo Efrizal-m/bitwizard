@@ -93,8 +93,8 @@ melaporkan jumlahnya tanpa mengubah apa pun. Lewat CLI:
 bwz recover bitwizard-2026-12-25.bitwizard --check
 ```
 
-Kalau backup gagal, peringatannya tampil di atas daftar item beserta penyebabnya. Server mencoba lagi
-setiap jam.
+Kalau backup gagal, peringatannya tampil di atas daftar item, dan penyebabnya di halaman Backup. Server
+mencoba lagi setiap jam.
 
 ## Memulihkan ke server baru
 
