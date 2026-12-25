@@ -134,10 +134,8 @@ export async function notifyPage(app) {
       }, 'Salin'), topic.input.nextSibling);
       topicIdea ??= app.call('passphrase', { words: 4 });
       topicIdea.then((words) => { topic.input.value ||= `bitwizard-${words}`; }, app.report);
-      const server = field('Server', {
-        type: 'url', required: true, value: 'https://ntfy.sh', spellcheck: 'false',
-        oninvalid: (event) => { event.target.closest('details').open = true; }, // or nobody sees what is wrong
-      });
+      // The browser does not check this one. What it says about a folded field stays unseen.
+      const server = field('Server', { value: 'https://ntfy.sh', inputmode: 'url', spellcheck: 'false', autocapitalize: 'off' });
       const token = passwordField('Token akses', { hint: 'Hanya untuk topik yang dilindungi.' });
       token.input.required = false;
       return [

@@ -10,7 +10,6 @@ async function connect(page, kind, fields, submit, password = master) {
   const more = page.getByRole('button', { name: 'Tambah atau ganti tujuan' });
   if (await more.isVisible()) await more.click();
   await page.getByRole('button', { name: kind, exact: true }).click();
-  if (fields.Server) await page.getByText('Pakai server ntfy sendiri').click();
   for (const [label, value] of Object.entries(fields)) await leaf(page).getByLabel(label, { exact: true }).fill(value);
   await leaf(page).getByLabel('Master password').fill(password);
   await page.getByRole('button', { name: submit }).click();
@@ -94,15 +93,15 @@ test('ntfy and email are used once the owner has the code from there', async ({ 
   await page.getByRole('button', { name: 'ntfy', exact: true }).click();
   await expect(page.getByLabel('Topik', { exact: true })).toHaveValue(/^bitwizard(-[a-z]+){4,}$/);
   const topic = await page.getByLabel('Topik', { exact: true }).inputValue();
-  // What is wrong with a setting shows up even if that is folded away.
-  await page.getByText('Pakai server ntfy sendiri').click();
+  // What is wrong with the server's address shows up even if that is folded away.
+  const own = page.getByText('Pakai server ntfy sendiri');
+  await own.click();
   await leaf(page).getByLabel('Server', { exact: true }).fill('ntfy.example');
-  await page.getByText('Pakai server ntfy sendiri').click();
+  await own.click();
   await leaf(page).getByLabel('Master password').fill(master);
   await page.getByRole('button', { name: 'Kirim kode' }).click();
-  await expect(leaf(page).getByLabel('Server', { exact: true })).toBeVisible();
-  await connect(page, 'ntfy', { Server: 'http://ntfy.example' }, 'Kirim kode');
   await expect(page.getByRole('alert')).toContainText('alamat server ntfy diawali https://');
+  await own.click();
   await leaf(page).getByLabel('Server', { exact: true }).fill(ntfy.url);
   await page.getByRole('button', { name: 'Kirim kode' }).click();
   await expect(page.getByText(topic, { exact: true })).toBeVisible();
