@@ -54,7 +54,7 @@ function focusFirst(el) {
   first = el;
   el.focus({ preventScroll: true });
 }
-addEventListener('focus', () => { if (first?.isConnected && document.activeElement === document.body) focusFirst(first); });
+// addEventListener('focus', () => { if (first?.isConnected && document.activeElement === document.body) focusFirst(first); });
 
 const go = (page, ...args) => () => Promise.resolve(page(...args)).catch(app.report);
 

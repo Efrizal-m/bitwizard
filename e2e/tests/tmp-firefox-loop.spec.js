@@ -34,7 +34,7 @@ test('loop', async ({ server }) => {
     await firefox.type('Master password', master);
     await firefox.click('Sambungkan');
     await expect.poll(text).toContain('Ekstensi tersambung');
-    for (let i = 1; i <= 25; i++) {
+    for (let i = 1; i <= 14; i++) {
       await firefox.page('options.html');
       await firefox.run(() => chrome.runtime.sendMessage({ method: 'lock' }));
       await expect.poll(text).toContain('Terkunci.');
@@ -43,7 +43,7 @@ test('loop', async ({ server }) => {
       const t = Date.now();
       await press('alt+l');
       let last = '', ready = 0;
-      while (Date.now() - t < 9000 && !ready) {
+      while (Date.now() - t < 3000 && !ready) {
         const now = await state();
         if (now !== last) console.log(`#${i} ${String(Date.now() - t).padStart(5)} ms ${now}`);
         last = now;
@@ -67,6 +67,10 @@ test('loop', async ({ server }) => {
       } else {
         console.log(`#${i} log: ${firefox.log.slice(mark).split('\n').filter((l) => /BW |openPopup|Refused|focused/.test(l)).join(' / ')}`);
         await press('Escape');
+        await pause(500);
+        // Unlock it behind the scenes, so that the second half has an open vault.
+        await firefox.page('options.html');
+        await firefox.run((password) => chrome.runtime.sendMessage({ method: 'unlock', params: { password } }), master);
       }
       console.log(`#${i} jejak: ${firefox.log.slice(mark).split('\n').filter((l) => /BW /.test(l)).map((l) => l.replace(/^.*?BW /, '')).join(' | ')}`);
       // The same for an open vault, where the button has to get the keyboard.
@@ -74,7 +78,7 @@ test('loop', async ({ server }) => {
       const v = Date.now();
       await press('alt+shift+l');
       let open = 0, seen = '';
-      while (Date.now() - v < 9000 && !open) {
+      while (Date.now() - v < 3000 && !open) {
         seen = await state();
         const { focus, popups } = JSON.parse(seen);
         if (focus?.includes('popup-browser') && popups[0]?.[2]?.[1] === 'Isi Toko') open = Date.now() - v;
