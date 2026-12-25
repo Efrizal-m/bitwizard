@@ -8,7 +8,17 @@
 // page then finds no copy instead of a broken one.
 const VERSION = 1;
 
-const open = (create) => new Promise((resolve, reject) => {
+// Browsers have had faults that leave a request without any answer. The vault must open
+// all the same.
+const PATIENCE = 5000;
+
+/** Runs start(resolve, reject), and gives up if nothing comes of it. */
+const soon = (start) => new Promise((resolve, reject) => {
+  setTimeout(() => reject(new Error('the storage of the browser does not answer')), PATIENCE);
+  start(resolve, reject);
+});
+
+const open = (create) => soon((resolve, reject) => {
   const request = indexedDB.open('bitwizard', VERSION);
   let absent = false;
   request.onupgradeneeded = () => {
@@ -19,7 +29,11 @@ const open = (create) => new Promise((resolve, reject) => {
       request.transaction.abort(); // looking must not create it
     }
   };
-  request.onsuccess = () => resolve(request.result);
+  request.onsuccess = () => {
+    const db = request.result;
+    db.onversionchange = () => db.close(); // nobody has to wait for this one to delete it
+    resolve(db);
+  };
   request.onerror = () => (absent ? resolve(null) : reject(request.error));
 });
 
@@ -30,7 +44,7 @@ async function within(mode, work, create = false) {
   try {
     const transaction = db.transaction('copy', mode);
     const requests = work(transaction.objectStore('copy'));
-    await new Promise((resolve, reject) => {
+    await soon((resolve, reject) => {
       transaction.oncomplete = resolve;
       transaction.onabort = () => reject(transaction.error);
     });
@@ -54,7 +68,7 @@ export const copy = {
 
   clear: () => within('readwrite', (store) => [store.clear()]),
 
-  remove: () => new Promise((resolve, reject) => {
+  remove: () => soon((resolve, reject) => {
     const request = indexedDB.deleteDatabase('bitwizard');
     request.onsuccess = () => resolve(null);
     request.onerror = () => reject(request.error);

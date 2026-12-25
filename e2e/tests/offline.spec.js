@@ -34,6 +34,14 @@ async function keepCopy(page) {
 const strip = (page) => page.locator('.strip');
 const lostRemark = 'Server tidak terjangkau. Yang akan terbuka salinan dari';
 
+/** The browser says that it is online again. The page would look for the server anyway, but later. */
+const tellOnline = (page) => page.evaluate(() => { dispatchEvent(new Event('online')); });
+
+async function reconnect(page) {
+  await tellOnline(page);
+  await expect(strip(page)).toBeHidden();
+}
+
 /** Loads the page again while the server is gone, and opens the copy. */
 async function openWithoutServer(page, password = master) {
   await page.reload();
@@ -84,8 +92,7 @@ test('opens without the server, and follows it again when it is back', async ({ 
   await expect(page.locator('#notice')).toContainText('Server tidak bisa dihubungi');
 
   await server.start();
-  await strip(page).getByRole('button', { name: 'Sambungkan' }).click();
-  await expect(strip(page)).toBeHidden();
+  await reconnect(page);
   await expect(page.locator('.leaf')).toContainText('perangkat ini'); // the page that had failed
   await openItem(page, 'Bank BCA');
   await page.getByRole('link', { name: 'Ubah' }).click();
@@ -161,8 +168,7 @@ test('does not wait for a server that never answers, nor believe a proxy without
   proxy.closeAllConnections();
   await new Promise((resolve) => { proxy.close(resolve); });
   await server.start();
-  await strip(page).getByRole('button', { name: 'Sambungkan' }).click();
-  await expect(strip(page)).toBeHidden();
+  await reconnect(page);
 });
 
 test('nothing stays behind after signing out or switching it off', async ({ page, server, context }) => {
@@ -210,7 +216,7 @@ test('a device that was signed out from elsewhere loses its copy when it is back
   await server.stop();
   await openWithoutServer(page); // it cannot know yet
   await server.start();
-  await strip(page).getByRole('button', { name: 'Sambungkan' }).click();
+  await tellOnline(page);
   await expect(page.getByText('Sesi di perangkat ini sudah berakhir.')).toBeVisible();
   await expect(page.getByText('salinan')).toHaveCount(0);
   expect((await stored(page)).records).toEqual([]);
@@ -444,6 +450,33 @@ test('keeps the newest version of the page that it has seen', async ({ server, b
   await openItem(page, 'Wifi');
   expect(complaints).toEqual([]);
   await context.close();
+});
+
+test('opens in a browser that stores nothing, or gives no answer', async ({ page, server }) => {
+  const storage = (open) => page.route('**/offline-copy.js', async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, body: `Object.defineProperty(globalThis, 'indexedDB', { value: { open: ${open}, deleteDatabase: ${open} } });\n${await answer.text()}` });
+  });
+  await storage("() => { throw new DOMException('refused', 'SecurityError'); }");
+  await createAccount(page, server);
+  await addLogin(page, { name: 'Wifi', password: 'rumah-12345' });
+  await openAccount(page, 'Akses offline');
+  await expect(page.locator('.leaf')).toContainText('Browser ini tidak mengizinkan penyimpanan.');
+  await openAccount(page, 'Master password');
+  await page.getByLabel('Sekarang').fill(master);
+  await page.getByLabel('Yang baru').fill('sepeda ungu melompat pagar');
+  await page.getByLabel('Ulangi').fill('sepeda ungu melompat pagar');
+  await page.getByRole('button', { name: 'Ganti master password' }).click();
+  await expect(page.getByText('Master password sudah diganti.')).toBeVisible();
+  await page.getByRole('link', { name: 'Kembali ke akun' }).click();
+  await page.getByRole('button', { name: 'Keluar dari perangkat ini' }).click();
+  await expect(page.getByText('Kamu sudah keluar dari perangkat ini.')).toBeVisible();
+
+  await page.unroute('**/offline-copy.js');
+  await storage('() => ({})');
+  await page.reload();
+  await signIn(page, server, 'sepeda ungu melompat pagar');
+  await openItem(page, 'Wifi');
 });
 
 test('can be put on the home screen', async ({ page, server }) => {

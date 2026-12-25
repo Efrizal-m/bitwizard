@@ -47,8 +47,11 @@ type keeper struct {
 	// fresh means that the vault has just been synced, and is complete.
 	fresh   bool
 	unsaved bool
-	savedAt int64 // the vault's syncedAt when it was last stored
+	triedAt int64 // the vault's syncedAt when it was last stored, or should have been
 	problem string
+	// refused means that this browser does not even say whether there is a copy. Asking
+	// again could take long, so it is only done when the owner wants to see.
+	refused bool
 }
 
 func storage(method string, args ...any) (js.Value, error) {
@@ -98,14 +101,15 @@ func (a *about) store(vault any) error {
 func (c *core) begin() *about {
 	_, found, err := look()
 	if err != nil || found == nil {
-		return nil // also in a browser that stores nothing
+		c.copy.refused = err != nil
+		return nil
 	}
 	if c.copy.about = found; found.Missing == 0 {
 		if st, err := load(); err != nil || st == nil {
 			c.copy.about = nil
 		} else {
 			c.adopt(st)
-			c.copy.base, c.copy.savedAt = true, c.syncedAt
+			c.copy.base, c.copy.triedAt = true, c.syncedAt
 		}
 	}
 	return c.copy.about
@@ -138,20 +142,24 @@ func (c *core) keep() {
 	v, k := c.vault, &c.copy
 	fresh := k.fresh
 	k.fresh = false
-	if v == nil || c.detached || c.syncedAt == 0 {
+	if v == nil || c.detached || c.syncedAt == 0 || k.refused {
 		return
 	}
-	k.unsaved = v.Changed() || k.unsaved
-	if !k.unsaved && c.syncedAt == k.savedAt {
+	changed := v.Changed()
+	k.unsaved = k.unsaved || changed
+	if !changed && c.syncedAt == k.triedAt {
 		return
 	}
+	k.triedAt = c.syncedAt
 	wanted, stored, err := look()
 	switch {
 	case err != nil:
+		k.refused = true
 	case wanted:
 		err = c.save(stored, fresh)
 	default:
-		k.unsaved, k.savedAt = false, c.syncedAt // ask again after the next sync
+		// Another tab may turn it on. The next sync asks again, and starts from nothing.
+		k.base, k.unsaved = false, false
 	}
 	k.problem = ""
 	if err != nil {
@@ -179,7 +187,7 @@ func (c *core) save(stored *about, fresh bool) error {
 		}
 		if old != nil {
 			if stored.Missing = v.Missing(old); stored.Missing > 0 {
-				k.about, k.base, k.unsaved, k.savedAt = stored, false, false, c.syncedAt
+				k.about, k.base, k.unsaved = stored, false, false
 				return stored.store(nil)
 			}
 		}
@@ -201,11 +209,23 @@ func (c *core) save(stored *about, fresh bool) error {
 	if err := next.store(vault); err != nil {
 		return err
 	}
-	k.about, k.base, k.unsaved, k.savedAt = next, true, false, c.syncedAt
+	k.about, k.base, k.unsaved = next, true, false
 	return nil
 }
 
-// drop deletes the copy. If one is still wanted, the next sign-in makes a new one.
+// keepWithNewPassword stores the vault after a change of the master password. Rather no
+// copy than one that the old password still opens, unless the server has lost some of it.
+func (c *core) keepWithNewPassword() {
+	if c.keep(); !c.copy.unsaved || c.copy.refused {
+		return
+	}
+	if _, stored, err := look(); err == nil && stored != nil && stored.Missing == 0 {
+		c.drop(true)
+	}
+}
+
+// drop deletes the copy. If one is still wanted, the next call that has a vault makes a
+// new one.
 func (c *core) drop(stillWanted bool) error {
 	method := "remove"
 	if stillWanted {

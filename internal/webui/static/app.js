@@ -19,7 +19,10 @@ import { forgetPage, keepPage, offlinePage, onNewVersion } from './offline-page.
 
 const LOCK_AFTER = 15 * 60_000;
 const RESYNC_AFTER = 60_000;
-const RETRY_EVERY = 30_000; // looking for a server that is gone
+// How soon to look for a server that is gone. The first tries follow quickly, because a
+// phone that has just been picked up needs a moment to get its network back.
+const RETRY_FIRST = 2000;
+const RETRY_LAST = 30_000;
 const GRACE = 1500; // for the server to bring a copy up to date before it is shown
 
 const icon = new URL('./icon.svg', import.meta.url).href;
@@ -36,6 +39,8 @@ let failed = false; // the right page could not be shown
 let outdated = false; // the browser has a newer version of this page
 let ticket = 0;
 let noticeTimer = 0;
+let retryTimer = 0;
+let retryAfter = RETRY_FIRST;
 
 const app = {
   root: document.getElementById('app'),
@@ -265,6 +270,21 @@ async function load() {
   app.server = list.server;
   app.stored = list.copy;
   tellServer();
+  clearTimeout(retryTimer);
+  if (absent()) {
+    retryTimer = setTimeout(retry, retryAfter);
+    retryAfter = Math.min(2 * retryAfter, RETRY_LAST);
+  } else {
+    retryAfter = RETRY_FIRST;
+  }
+}
+
+/** Whether the server should be there, and is not. */
+const absent = () => ['lost', 'waiting'].includes(app.server);
+
+/** Looks whether the server is back, if somebody is there to see it. */
+function retry() {
+  if (index && absent() && document.visibilityState === 'visible') app.refresh(false);
 }
 
 /** Says so above the pages when what they show does not come from the server right now. */
@@ -331,6 +351,7 @@ function close() {
   app.route = null;
   ticket++;
   clearTimeout(noticeTimer);
+  clearTimeout(retryTimer);
   notice.replaceChildren();
   for (const dialog of document.querySelectorAll('dialog')) dialog.remove();
 }
@@ -385,15 +406,14 @@ setInterval(checkIdle, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   checkIdle();
-  if (index && !app.detached && !app.dirty && Date.now() - app.syncedAt > RESYNC_AFTER) app.refresh(false);
+  retryAfter = RETRY_FIRST;
+  if (absent()) retry();
+  else if (index && !app.detached && !app.dirty && Date.now() - app.syncedAt > RESYNC_AFTER) app.refresh(false);
 });
-
-/** Looks whether the server is back. */
-function retry() {
-  if (index && ['lost', 'waiting'].includes(app.server) && document.visibilityState === 'visible') app.refresh(false);
-}
-setInterval(retry, RETRY_EVERY);
-addEventListener('online', retry);
+addEventListener('online', () => {
+  retryAfter = RETRY_FIRST;
+  retry();
+});
 
 // On a phone the page can stay open for weeks. It changes over to a new version the next time
 // that the vault gets locked.

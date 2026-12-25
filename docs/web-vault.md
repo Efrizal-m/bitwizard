@@ -58,7 +58,8 @@ sampai kamu menyalakannya, dan berlaku per browser.
   menahannya hanya Argon2id dan master password yang kuat.
 - **Isinya hanya bisa dibaca**, disalin, dan diekspor. Kode verifikasi dan kesehatan password tetap berjalan.
   Mengubah item menunggu sampai server terjangkau, jadi tidak pernah ada dua versi yang harus digabung.
-- **Halaman menandai** kalau yang tampil adalah salinan, dan dari kapan. Server dicoba lagi setiap 30 detik.
+- **Halaman menandai** kalau yang tampil adalah salinan, dan dari kapan. Selama halamannya terlihat, server terus
+  dicoba, paling jarang setiap 30 detik.
 - **Kalau server terjangkau**, halamannya selalu diambil dari server, supaya versi baru langsung dipakai. Vault
   dibuka dari salinan, lalu disamakan dengan server sebelum ditampilkan. Kalau server butuh lebih dari
   1,5 detik, salinannya tampil lebih dulu.
