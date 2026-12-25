@@ -530,9 +530,13 @@ const opensAlone = (copy) => Boolean(copy && !copy.missing);
 
 /** Lets a fresh worker look for a copy in this browser, and then ask the server. */
 function begin() {
-  const copy = app.vault.call('begin');
-  const mine = worker = { copy, server: copy.then(() => app.vault.call('contact')) };
-  copy.then((found) => { if (mine === worker) app.stored = found; }, () => {});
+  const begun = app.vault.call('begin');
+  const mine = worker = { copy: begun.then(({ copy }) => copy), server: begun.then(() => app.vault.call('contact')) };
+  begun.then(({ wanted, copy }) => {
+    if (mine === worker) app.stored = copy;
+    // What another tab or the browser itself has left over is of no use without a copy.
+    if (!wanted) return forgetPage();
+  }).catch(() => {});
   mine.server.catch(() => {}); // whoever waits for it hears about it
   app.server = 'waiting';
 }

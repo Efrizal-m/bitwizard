@@ -92,10 +92,11 @@ export async function offlinePage(app) {
     const enable = async () => {
       problem.hidden = true;
       try {
-        await keepPage().catch(() => { throw Object.assign(new Error(), { code: 'offline_page' }); });
         await app.call('keepCopy');
+        await keepPage().catch(() => { throw Object.assign(new Error(), { code: 'offline_page' }); });
       } catch (err) {
         if (err.code === 'reset') return;
+        await app.call('dropCopy');
         await forgetPage().catch(() => {});
         problem.textContent = explain(err, {
           offline_page: 'Halaman ini tidak bisa disimpan di browser. Periksa koneksi ke server, dan pakai jendela biasa, bukan jendela samaran atau pribadi.',

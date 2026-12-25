@@ -459,11 +459,11 @@ test('keeps the newest version of the page that it has seen', async ({ server, b
 });
 
 test('opens in a browser that stores nothing, or gives no answer', async ({ page, server }) => {
-  const storage = (open) => page.route('**/offline-copy.js', async (route) => {
+  let storage = "() => { throw new DOMException('refused', 'SecurityError'); }";
+  await page.route('**/offline-copy.js', async (route) => {
     const answer = await route.fetch();
-    await route.fulfill({ response: answer, body: `Object.defineProperty(globalThis, 'indexedDB', { value: { open: ${open}, deleteDatabase: ${open} } });\n${await answer.text()}` });
+    await route.fulfill({ response: answer, body: `Object.defineProperty(globalThis, 'indexedDB', { value: { open: ${storage}, deleteDatabase: ${storage} } });\n${await answer.text()}` });
   });
-  await storage("() => { throw new DOMException('refused', 'SecurityError'); }");
   await createAccount(page, server);
   await addLogin(page, { name: 'Wifi', password: 'rumah-12345' });
   await openAccount(page, 'Akses offline');
@@ -478,11 +478,12 @@ test('opens in a browser that stores nothing, or gives no answer', async ({ page
   await page.getByRole('button', { name: 'Keluar dari perangkat ini' }).click();
   await expect(page.getByText('Kamu sudah keluar dari perangkat ini.')).toBeVisible();
 
-  await page.unroute('**/offline-copy.js');
-  await storage('() => ({})');
-  await page.reload();
+  storage = '() => ({})';
   await signIn(page, server, 'sepeda ungu melompat pagar');
+  const before = Date.now();
+  await addLogin(page, { name: 'Kantor' });
   await openItem(page, 'Wifi');
+  expect(Date.now() - before).toBeLessThan(5000); // it is not asked again for every change
 });
 
 test('can be put on the home screen', async ({ page, server }) => {

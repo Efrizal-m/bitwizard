@@ -17,7 +17,8 @@ const kept = (path) => caches.match(path, { cacheName: CACHE, ignoreVary: true }
 /** Fetches the files that are not here yet. */
 async function fill() {
   const here = await Promise.all(FILES.map(kept));
-  await (await caches.open(CACHE)).addAll(FILES.filter((_, i) => !here[i]));
+  const missing = FILES.filter((_, i) => !here[i]);
+  if (missing.length) await (await caches.open(CACHE)).addAll(missing);
 }
 
 addEventListener('install', (event) => {

@@ -98,11 +98,11 @@ func (a *about) store(vault any) error {
 
 // begin looks for a copy when the worker starts. It becomes the vault, still locked, unless
 // the server lacks some of it: then the owner has to ask for it with openCopy.
-func (c *core) begin() *about {
-	_, found, err := look()
+func (c *core) begin() *copyState {
+	wanted, found, err := look()
 	if err != nil || found == nil {
 		c.copy.refused = err != nil
-		return nil
+		return &copyState{Wanted: wanted || err != nil} // not to know is no reason to clean up
 	}
 	if c.copy.about = found; found.Missing == 0 {
 		if st, err := load(); err != nil || st == nil {
@@ -112,7 +112,7 @@ func (c *core) begin() *about {
 			c.copy.base, c.copy.triedAt = true, c.syncedAt
 		}
 	}
-	return c.copy.about
+	return &copyState{Wanted: true, Copy: c.copy.about}
 }
 
 func (c *core) adopt(st *client.State) {
