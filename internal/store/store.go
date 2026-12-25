@@ -7,6 +7,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -171,9 +172,42 @@ func (s *Store) GetMeta(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *Store) SetMeta(ctx context.Context, key string, value []byte) error {
-	_, err := s.db.ExecContext(ctx,
+	return setMeta(ctx, s.db, key, value)
+}
+
+// execer is the database, or a transaction in it.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func setMeta(ctx context.Context, db execer, key string, value []byte) error {
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+// UpdateMeta replaces a value with what change makes of it, in one step even if another
+// process has the database open. change gets nil if there is no value yet. It must not use
+// the store. Nothing is written if the value stays the same.
+func (s *Store) UpdateMeta(ctx context.Context, key string, change func([]byte) ([]byte, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var old []byte
+	err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&old)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	value, err := change(old)
+	if err != nil || bytes.Equal(value, old) {
+		return err
+	}
+	if err := setMeta(ctx, tx, key, value); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteMeta(ctx context.Context, key string) error {

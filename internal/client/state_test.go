@@ -101,7 +101,7 @@ func TestTheServerKnowsWhetherItHoldsACopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := server.New(ctx, server.Config{Store: e.st, Ring: ring, Backup: e.backups})
+	again, err := server.New(ctx, server.Config{Store: e.st, Ring: ring, Backup: e.backups, Notify: e.notices})
 	if err != nil {
 		t.Fatal(err)
 	}

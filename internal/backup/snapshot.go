@@ -6,12 +6,13 @@ import (
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/notify"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 )
 
 // export gives a snapshot the form it has in a backup. The secrets that the database
 // holds under this server's key are opened, because the next server has a key of its own.
-func (r *Runner) export(snap *store.Snapshot, conn *api.DriveConnection, now time.Time) (*api.Snapshot, error) {
+func (r *Runner) export(ctx context.Context, snap *store.Snapshot, conn *api.DriveConnection, now time.Time) (*api.Snapshot, error) {
 	u := snap.User
 	out := &api.Snapshot{
 		Version: api.SnapshotVersion, ServerVersion: r.Version, CreatedAt: now.UnixMilli(), Drive: conn,
@@ -40,7 +41,9 @@ func (r *Runner) export(snap *store.Snapshot, conn *api.DriveConnection, now tim
 	for _, e := range snap.Audit {
 		out.Audit = append(out.Audit, api.AuditEvent{At: e.At, Type: e.Type, IP: e.IP, UserAgent: e.UserAgent, Detail: e.Detail})
 	}
-	return out, nil
+	var err error
+	out.Notify, err = notify.Load(ctx, r.Store, r.Ring)
+	return out, err
 }
 
 // Recover fills this server's empty database from a snapshot. The caller has checked the
@@ -71,6 +74,11 @@ func (r *Runner) Recover(ctx context.Context, in *api.Snapshot) error {
 	}
 	if err := r.Store.Restore(ctx, snap); err != nil {
 		return err
+	}
+	if in.Notify != nil {
+		if err := notify.Save(ctx, r.Store, r.Ring, *in.Notify); err != nil {
+			return err
+		}
 	}
 	if in.Drive == nil {
 		return nil

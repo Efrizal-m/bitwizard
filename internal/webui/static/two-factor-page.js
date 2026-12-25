@@ -1,26 +1,10 @@
 // Two-factor sign-in: switching it on with an authenticator app, and the recovery codes.
 import { h } from './dom.js';
 import { codeField, form, passwordField } from './forms.js';
+import { qrCode } from './qr-code.js';
 import { copyButton } from './secrets.js';
 
-const SVG = 'http://www.w3.org/2000/svg';
 const FEW = 2;
-
-/** Draws a QR code, always dark on white, because scanners expect that. */
-function qrCode(rows) {
-  const margin = 4;
-  const size = rows.length + 2 * margin;
-  const make = (tag, attributes) => {
-    const el = document.createElementNS(SVG, tag);
-    for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
-    return el;
-  };
-  const path = rows.flatMap((row, y) => [...row.matchAll(/1+/g)]
-    .map((run) => `M${run.index + margin} ${y + margin}h${run[0].length}v1h-${run[0].length}z`)).join('');
-  const svg = make('svg', { viewBox: `0 0 ${size} ${size}`, class: 'qr', role: 'img', 'aria-label': 'Kode QR untuk aplikasi autentikator' });
-  svg.append(make('rect', { width: size, height: size, fill: '#fff' }), make('path', { d: path, fill: '#000' }));
-  return svg;
-}
 
 const grouped = (text) => text.match(/.{1,4}/g).join(' ');
 
@@ -45,7 +29,7 @@ function whenOff(app, page) {
     page.replaceChildren(
       h('h1', { tabindex: '-1' }, 'Pasang di aplikasi'),
       h('p', { class: 'lead' }, 'Pindai kode ini dengan aplikasi autentikator, misalnya Google Authenticator, Aegis, atau 2FAS.'),
-      h('div', { class: 'enrol' }, qrCode(made.qr),
+      h('div', { class: 'enrol' }, qrCode(made.qr, 'Kode QR untuk aplikasi autentikator'),
         h('div', {},
           h('p', {}, 'Sedang memakai HP itu sendiri? ', h('a', { href: made.url }, 'Buka di aplikasi autentikator'), ', atau masukkan kunci ini dengan tangan:'),
           h('p', { class: 'code key', translate: 'no' }, grouped(made.text)),

@@ -51,6 +51,20 @@ const (
 	CodeDriveRevoked     = "drive_revoked"      // access was withdrawn or has expired
 	CodeDriveFull        = "drive_full"         // no storage left
 	CodeDriveFailed      = "drive_failed"       // any other answer from Google; see the message
+
+	// What can go wrong with notifications. These also appear in NotifyState.Problem.
+	CodeNotifySettings    = "notify_settings"    // one of the settings cannot be right; see the message
+	CodeNotifyUnreachable = "notify_unreachable" // the service could not be contacted
+	CodeNotifyRefused     = "notify_refused"     // the service did not take the message; see the message
+	CodeNotifyLimited     = "notify_limited"     // the service wants fewer messages
+	CodeNotifyCode        = "notify_code"        // not the code that was sent
+	CodeNotifyExpired     = "notify_expired"     // the new channel was not confirmed in time
+	CodeTelegramToken     = "telegram_token"     // Telegram knows no bot with this token
+	CodeTelegramBusy      = "telegram_busy"      // another program reads the messages to this bot
+	CodeTelegramBlocked   = "telegram_blocked"   // the owner has blocked the bot
+	CodeNtfyDenied        = "ntfy_denied"        // the topic needs an access token, or another one
+	CodeMailLogin         = "mail_login"         // the mail server refused the username or password
+	CodeMailAddress       = "mail_address"       // the mail server refused the recipient
 )
 
 // Error is the body of every non-2xx response.
@@ -304,6 +318,97 @@ type AuthKeyRequest struct {
 	AuthKey []byte `json:"auth_key"`
 }
 
+// The kinds of channel that notifications can go through. There can be one of each.
+const (
+	NotifyTelegram = "telegram"
+	NotifyNtfy     = "ntfy"
+	NotifyEmail    = "email"
+)
+
+// NotifyChannel is a way to reach the owner outside BitWizard, and what it takes to use it.
+type NotifyChannel struct {
+	Kind string `json:"kind"`
+	// Name is what the owner knows it by. The server fills it in.
+	Name string `json:"name,omitempty"`
+
+	// Token is that of the owner's Telegram bot, or an access token for the ntfy topic.
+	Token string `json:"token,omitempty"`
+	// ChatID is the owner's conversation with the bot. The server finds it out.
+	ChatID int64 `json:"chat_id,omitempty"`
+
+	// Server is the address of the ntfy server, or the host name of the mail server.
+	Server string `json:"server,omitempty"`
+	Topic  string `json:"topic,omitempty"`
+
+	Port     int    `json:"port,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	To       string `json:"to,omitempty"`
+}
+
+// NotifyConfig is everything the server needs to notify the owner.
+type NotifyConfig struct {
+	// Zone is the owner's time zone, which the times in messages are given in.
+	Zone     string          `json:"zone,omitempty"`
+	Channels []NotifyChannel `json:"channels"`
+}
+
+// ConnectNotifyRequest starts connecting a channel. It replaces the one of the same kind
+// once the owner has shown that messages arrive: with ConfirmNotifyRequest, or by opening
+// the bot through the link in NotifyPending.
+type ConnectNotifyRequest struct {
+	AuthKey []byte        `json:"auth_key"`
+	Zone    string        `json:"zone"`
+	Channel NotifyChannel `json:"channel"`
+}
+
+// ConfirmNotifyRequest carries the code that was sent through the new channel.
+type ConfirmNotifyRequest struct {
+	Code string `json:"code"`
+}
+
+// NotifyKindRequest names a channel.
+type NotifyKindRequest struct {
+	Kind string `json:"kind"`
+}
+
+type DisconnectNotifyRequest struct {
+	AuthKey []byte `json:"auth_key"`
+	Kind    string `json:"kind"`
+}
+
+// NotifyStatus describes the channels, without their secrets.
+type NotifyStatus struct {
+	Channels []NotifyState `json:"channels"`
+	// Pending is a channel that the owner still has to confirm.
+	Pending *NotifyPending `json:"pending,omitempty"`
+	// Problem is the error code of the last attempt to connect, if it failed later on.
+	Problem        string `json:"problem,omitempty"`
+	ProblemMessage string `json:"problem_message,omitempty"`
+}
+
+type NotifyState struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// LastAt is when a message last went out, zero if none has yet.
+	LastAt int64 `json:"last_at,omitempty"`
+	// Waiting is how many messages have not gone out yet.
+	Waiting int `json:"waiting,omitempty"`
+	// Problem is the error code of the last message if it did not go out, with the time it
+	// began failing and a message for the log-minded.
+	Problem        string `json:"problem,omitempty"`
+	ProblemSince   int64  `json:"problem_since,omitempty"`
+	ProblemMessage string `json:"problem_message,omitempty"`
+}
+
+type NotifyPending struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// URL opens the bot, or the page of the topic.
+	URL       string `json:"url,omitempty"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
 // BackupFile is a backup as a sealed file; see vaultcrypto.ParseFile.
 type BackupFile struct {
 	Name    string `json:"name"`
@@ -324,6 +429,7 @@ type Snapshot struct {
 	Items         []Item           `json:"items"`
 	Audit         []AuditEvent     `json:"audit,omitempty"`
 	Drive         *DriveConnection `json:"drive,omitempty"`
+	Notify        *NotifyConfig    `json:"notify,omitempty"`
 }
 
 type SnapshotAccount struct {

@@ -75,6 +75,12 @@ export class Server {
     return stdout.trim();
   }
 
+  /** Runs a command of the server program next to the server. */
+  async admin(...args) {
+    const { stdout } = await promisify(execFile)(join(bin, 'bitwizardd'), [...args, '--data-dir', this.data], { env: { PATH: process.env.PATH } });
+    return stdout.trim();
+  }
+
   /** Starts the server again with other settings. */
   async restart(env) {
     await this.stop();
@@ -88,14 +94,20 @@ export class Server {
   }
 }
 
-/** A web server with HTTPS, under a certificate that nobody has signed. */
-export async function secureServer(answer) {
+/** A key and a certificate for localhost that nobody has signed. */
+export function selfSigned() {
   const dir = mkdtempSync(join(tmpdir(), 'bitwizard-tls-'));
   const [key, cert] = ['key.pem', 'cert.pem'].map((name) => join(dir, name));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=localhost',
     '-addext', 'subjectAltName=DNS:localhost,DNS:*.example', '-keyout', key, '-out', cert], { stdio: 'ignore' });
-  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, answer);
+  const pair = { key: readFileSync(key), cert: readFileSync(cert) };
   rmSync(dir, { recursive: true });
+  return pair;
+}
+
+/** A web server with HTTPS, under a certificate that nobody has signed. */
+export async function secureServer(answer) {
+  const server = createSecureServer(selfSigned(), answer);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   return {
     port: server.address().port,
@@ -147,14 +159,16 @@ export const test = base.extend({
 
 export function watch(page, server) {
   const complaints = [];
-  page.on('pageerror', (err) => complaints.push(`script error: ${err.message}`));
+  // This is how WebKit reports that the vault's core was cut off while it was still loading,
+  // because the test went on to load the page again. A core that really cannot be loaded
+  // leaves the page without any function.
+  const cutOff = (text) => text === 'Importing a module script failed.'
+    || (/^(Fetch API cannot|Cannot) load /.test(text) && text.includes(` ${server.url}/assets/`) && text.endsWith(' due to access control checks.'));
+  page.on('pageerror', ({ message }) => { if (!cutOff(message)) complaints.push(`script error: ${message}`); });
   page.on('console', (message) => {
     const text = message.text();
     // The browser itself logs refused API calls (401, 409, 429). Tests provoke those.
-    if (message.type() !== 'error' || /Failed to load resource|\b(401|409|429)\b/.test(text)) return;
-    // This is how WebKit reports that a reload cut off the vault's core while it was still
-    // loading. A core that really cannot be loaded leaves the page without any function.
-    if (text.startsWith(`Fetch API cannot load ${server.url}/assets/`) && text.endsWith('/vault.wasm due to access control checks.')) return;
+    if (message.type() !== 'error' || /Failed to load resource|\b(401|409|429)\b/.test(text) || cutOff(text)) return;
     complaints.push(`console: ${text}`);
   });
   page.on('request', (request) => {

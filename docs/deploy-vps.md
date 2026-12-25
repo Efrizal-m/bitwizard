@@ -77,6 +77,10 @@ Smoke test (`deploy/smoke.sh`) selalu berjalan:
 
 Tes ini tidak menyentuh data service yang sebenarnya, jadi aman dijalankan di VPS yang sudah dipakai.
 
+Setelah itu workflow memeriksa apakah [notifikasi](notifikasi.md) bisa keluar dari VPS: ia menyapa Telegram dan
+Gmail tanpa masuk ke akun siapa pun, lalu mengirim dua pesan contoh ke topik acak di ntfy.sh dan membacanya lagi.
+Hasilnya hanya untuk diketahui. Kalau gagal, langkah berikutnya tetap berjalan.
+
 Dengan `deploy` dicentang, `deploy/install.sh` kemudian:
 
 - membuat user sistem `bitwizard` tanpa shell,
@@ -116,10 +120,11 @@ bwz setup --server http://127.0.0.1:8222 --email kamu@example.com
 bwz login --server http://127.0.0.1:8222 --email kamu@example.com
 ```
 
-Setelah akun dibuat, dua hal lagi sebaiknya langsung disiapkan:
+Setelah akun dibuat, tiga hal lagi sebaiknya langsung disiapkan:
 
 - [akses dari HP dan laptop tanpa terowongan](akses-hp.md), dengan menjalankan `bitwizard-tailscale`,
-- [backup ke Google Drive](backup.md), karena tanpa itu backup hanya ada di server ini.
+- [backup ke Google Drive](backup.md), karena tanpa itu backup hanya ada di server ini,
+- [notifikasi](notifikasi.md), supaya kamu tahu kalau ada yang masuk atau backup gagal.
 
 ## Kembali ke versi sebelumnya
 

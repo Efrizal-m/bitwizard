@@ -25,16 +25,13 @@ func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request, a au
 		s.internal(w, r, err)
 		return
 	}
-	if a.user.BackupKey == nil {
-		status.Problem = api.CodeBackupNoKey
-	}
 	writeJSON(w, http.StatusOK, status)
 }
 
 // handleBackupNow makes a backup and answers with the new status, which also tells
 // whether it worked.
 func (s *Server) handleBackupNow(w http.ResponseWriter, r *http.Request, a authed) {
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(slowRequest))
+	s.unhurried(w)
 	// A client that loses patience must not leave a backup half done.
 	s.backup.Run(context.WithoutCancel(r.Context()))
 	s.handleBackupStatus(w, r, a)
@@ -113,7 +110,7 @@ func (s *Server) handleDisconnectDrive(w http.ResponseWriter, r *http.Request, a
 	if !decode(w, r, &req) || !s.confirm(w, r, a, req.AuthKey) {
 		return
 	}
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(slowRequest)) // it waits for a running backup
+	s.unhurried(w) // it waits for a running backup
 	if err := s.backup.DisconnectDrive(context.WithoutCancel(r.Context())); err != nil {
 		s.internal(w, r, err)
 		return

@@ -15,6 +15,7 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/backup"
 	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/notify"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
 )
@@ -32,6 +33,7 @@ func newServer(t *testing.T, trustProxy bool) (*Server, *store.Store, *time.Time
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	cfg := config(t, st)
 	cfg.TrustProxy, cfg.Now = trustProxy, func() time.Time { return now }
+	cfg.Notify.Now = cfg.Now
 	s, err := New(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +44,10 @@ func newServer(t *testing.T, trustProxy bool) (*Server, *store.Store, *time.Time
 // config returns what every server needs besides its store.
 func config(t *testing.T, st *store.Store) Config {
 	ring := keyring.New(randomBytes(32))
-	return Config{Store: st, Ring: ring, Backup: backup.New(t.Context(), backup.Config{Store: st, Ring: ring, Dir: t.TempDir()})}
+	return Config{
+		Store: st, Ring: ring, Backup: backup.New(t.Context(), backup.Config{Store: st, Ring: ring, Dir: t.TempDir()}),
+		Notify: notify.New(t.Context(), notify.Config{Store: st, Ring: ring}),
+	}
 }
 
 func call(h http.Handler, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {

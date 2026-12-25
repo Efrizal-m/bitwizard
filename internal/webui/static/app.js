@@ -14,6 +14,7 @@ import { accountPage, devicesPage, passwordPage } from './account-page.js';
 import { healthPage } from './health.js';
 import { twoFactorPage } from './two-factor-page.js';
 import { backupPage } from './backup-page.js';
+import { notifyPage } from './notify-page.js';
 import { exportPage, importPage } from './transfer-page.js';
 import { forgetPage, keepPage, offlinePage, onNewVersion } from './offline-page.js';
 
@@ -54,6 +55,7 @@ const app = {
   stored: null, // what is known about the copy in this browser, if there is one
   detached: false, // showing that copy, whatever the server says
   backup: null, // how the server's backups are doing, once it has said so
+  channels: null, // and what it says about the notifications
   route: null,
   dirty: false,
 
@@ -125,7 +127,7 @@ const app = {
     index.render();
     if (location.hash === '#/new' || location.hash.endsWith('/edit')) history.replaceState(null, '', '#/');
     shownHash = location.hash;
-    app.refreshBackup().catch(() => {}); // a warning can wait; the vault cannot
+    lookForTrouble(); // a warning can wait; the vault cannot
     await showRoute();
   },
 
@@ -153,6 +155,13 @@ const app = {
     return app.backup;
   },
 
+  /** The same for notifications. */
+  async refreshChannels() {
+    app.channels = await app.call('notify');
+    app.showAlerts();
+    return app.channels;
+  },
+
   showAlerts: () => index?.renderAlerts(),
 
   /** Tells how many recovery codes are left after one was used to sign in. */
@@ -176,7 +185,7 @@ const app = {
       } finally {
         await showList(); // also after a failure, because that is something to tell
       }
-      app.refreshBackup().catch(() => {});
+      lookForTrouble();
       // An open item must not go on showing a password that was changed elsewhere.
       if (failed || (app.route?.name === 'item' && version() !== before)) await showRoute();
       if (byHand) app.notify('Daftar sudah sesuai dengan server.');
@@ -263,6 +272,10 @@ const app = {
   toTop() { leaf.scrollTop = 0; },
 };
 
+function lookForTrouble() {
+  for (const answer of [app.refreshBackup(), app.refreshChannels()]) answer.catch(() => {});
+}
+
 async function load() {
   const list = await app.call('list');
   app.email = list.email;
@@ -348,7 +361,7 @@ async function guard(work) {
 function close() {
   index = leaf = book = strip = null;
   app.items = [];
-  app.backup = null;
+  app.backup = app.channels = null;
   app.dirty = false;
   app.route = null;
   ticket++;
@@ -433,8 +446,8 @@ addEventListener('pageshow', (event) => { if (event.persisted) location.reload()
 // ---- routes ----
 
 const accountPages = {
-  health: healthPage, '2fa': twoFactorPage, backup: backupPage, offline: offlinePage, import: importPage, export: exportPage,
-  devices: devicesPage, password: passwordPage,
+  health: healthPage, '2fa': twoFactorPage, backup: backupPage, notify: notifyPage, offline: offlinePage, import: importPage,
+  export: exportPage, devices: devicesPage, password: passwordPage,
 };
 
 function parseRoute() {

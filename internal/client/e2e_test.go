@@ -22,6 +22,7 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/api"
 	"github.com/Efrizal-m/bitwizard/internal/backup"
 	"github.com/Efrizal-m/bitwizard/internal/keyring"
+	"github.com/Efrizal-m/bitwizard/internal/notify"
 	"github.com/Efrizal-m/bitwizard/internal/server"
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/totp"
@@ -86,6 +87,7 @@ type env struct {
 	srv     *server.Server
 	st      *store.Store
 	backups *backup.Runner
+	notices *notify.Notifier
 	dir     string // the server's data directory
 	dbPath  string
 	logs    *lockedBuffer
@@ -110,7 +112,10 @@ func newEnv(t *testing.T) *env {
 	e.backups = backup.New(t.Context(), backup.Config{
 		Store: e.st, Ring: ring, Dir: filepath.Join(e.dir, "backups"), Logger: logger, Version: "test", Now: e.clock.Now,
 	})
-	e.srv, err = server.New(ctx, server.Config{Store: e.st, Ring: ring, Backup: e.backups, Version: "test", Now: e.clock.Now, Logger: logger})
+	e.notices = notify.New(t.Context(), notify.Config{Store: e.st, Ring: ring, Backups: e.backups.Status, Logger: logger, Now: e.clock.Now})
+	e.srv, err = server.New(ctx, server.Config{
+		Store: e.st, Ring: ring, Backup: e.backups, Notify: e.notices, Version: "test", Now: e.clock.Now, Logger: logger,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

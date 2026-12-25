@@ -228,7 +228,7 @@ func cmdRecover(ctx context.Context, args []string) error {
 	tokenFile := fs.String("setup-token-file", "", "file holding the new server's setup token")
 	insecure := fs.Bool("insecure", false, "allow plain http to a non-loopback server")
 	check := fs.Bool("check", false, "only check that the backup can be used")
-	withoutDrive := fs.Bool("without-drive", false, "do not take over the connection to Google Drive; for a rehearsal while the old server still runs")
+	withoutDrive := fs.Bool("without-drive", false, "do not take over the connection to Google Drive and the notifications; for a rehearsal while the old server still runs")
 	name, err := parseFile(fs, args)
 	if err != nil {
 		return err

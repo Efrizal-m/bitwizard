@@ -357,7 +357,7 @@ progress { width: 100%; max-width: 30rem; height: 0.5rem; accent-color: var(--pe
 .part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .part:empty { display: none; }
 .part > p, .facts li { max-width: 60ch; }
-.part a:not([class]), .enrol a, .howto a { color: var(--pen); text-underline-offset: 0.2em; }
+.part a:not([class]), .enrol a:not([class]), .howto a { color: var(--pen); text-underline-offset: 0.2em; }
 .result { font-weight: 600; max-width: 60ch; }
 .result:empty { display: none; }
 .facts { display: grid; gap: 0.5rem; padding-left: 1.25rem; list-style: disc; }
@@ -375,6 +375,7 @@ progress { width: 100%; max-width: 30rem; height: 0.5rem; accent-color: var(--pe
 .codes li::before { content: counter(code); min-width: 0.625rem; font: 400 0.875rem/1.3 "Atkinson Next", sans-serif; color: var(--ink-soft); }
 .usercode { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
 .usercode .code { font-size: 1.75rem; font-weight: 600; }
+.usercode .key { font-size: 1.125rem; }
 
 .devices li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
 .devices li:first-child { border-top: 1px solid var(--rule); }
@@ -455,6 +456,7 @@ dialog form { display: grid; gap: 1rem; }
   article form .field { grid-template-columns: minmax(0, 1fr); }
   article form .field > label { padding: 0; }
   .enrol { grid-template-columns: minmax(0, 1fr); }
+  .enrol.onward .qr { order: 1; } /* most likely the link is for this phone itself */
   .howto { grid-template-columns: minmax(0, 1fr); }
   .howto dd { margin-bottom: 0.5rem; }
   #notice { bottom: calc(var(--nav-height) + 0.75rem); }

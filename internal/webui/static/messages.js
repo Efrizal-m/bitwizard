@@ -44,6 +44,18 @@ const texts = {
   drive_revoked: 'Izin dari Google sudah dicabut atau kedaluwarsa. Hubungkan lagi. Kalau ini terjadi setiap 7 hari, aplikasinya di Google Cloud masih berstatus Testing dan perlu dipublikasikan.',
   drive_full: 'Google Drive-mu penuh, jadi backup tidak bisa diunggah.',
   drive_failed: 'Google Drive menolak permintaan server. Rinciannya ada di log server.',
+
+  notify_settings: 'Ada isian yang tidak bisa dipakai. Topik hanya boleh berisi huruf, angka, _ dan -, alamat server ntfy diawali https://, dan alamat email harus lengkap.',
+  notify_unreachable: 'Server tidak bisa menghubungi layanan ini. Periksa alamatnya, dan pastikan VPS-mu boleh membuka koneksi keluar ke sana.',
+  notify_limited: 'Layanan ini sedang membatasi jumlah pesan. Server mencoba lagi nanti.',
+  notify_code: 'Kodenya tidak cocok. Pakai kode dari pesan yang terakhir.',
+  notify_expired: 'Waktunya habis, atau kodenya terlalu sering salah. Ulangi dari awal.',
+  telegram_token: 'Telegram tidak mengenali token ini. Salin lagi dari @BotFather, mulai dari angka di depannya.',
+  telegram_busy: 'Bot ini sedang dipakai program lain. Buat bot baru khusus untuk BitWizard.',
+  telegram_blocked: 'Bot ini kamu blokir, atau obrolannya sudah dihapus. Buka lagi bot itu di Telegram, tekan Start, lalu kirim percobaan.',
+  ntfy_denied: 'Topik ini dilindungi. Isi token akses yang boleh menulis ke sana.',
+  mail_login: 'Server email menolak username atau password ini. Gmail hanya menerima app password.',
+  mail_address: 'Server email menolak alamat tujuannya.',
 };
 
 /** explain(err) or explain(err, { code: 'text for this situation' }) */
@@ -51,5 +63,6 @@ export function explain(err, overrides = {}) {
   if (err.code === 'rate_limited') {
     return `Terlalu banyak percobaan yang gagal. Coba lagi dalam ${wait(err.retryAfter)}.`;
   }
+  if (err.code === 'notify_refused') return `Layanan itu menolak pesannya. Jawabannya: ${err.message}`;
   return overrides[err.code] ?? texts[err.code] ?? `Terjadi kesalahan: ${err.message}`;
 }

@@ -3,8 +3,14 @@
 package client
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,6 +98,75 @@ func TestARehearsalLeavesGoogleDriveAlone(t *testing.T) {
 		if err != nil || status.Drive.Connected != withDrive {
 			t.Errorf("recover with Drive = %t: status = %+v, %v", withDrive, status, err)
 		}
+	}
+}
+
+func TestNotificationsMoveToTheNewServer(t *testing.T) {
+	var mu sync.Mutex
+	var titles []string
+	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var m struct{ Title string }
+		json.NewDecoder(r.Body).Decode(&m)
+		titles = append(titles, m.Title)
+		io.WriteString(w, `{"id":"x"}`)
+	}))
+	defer ntfy.Close()
+
+	e := newEnv(t)
+	e.setup()
+	v := e.login("laptop")
+	mustSync(t, v)
+	ch := api.NotifyChannel{Kind: api.NotifyNtfy, Server: ntfy.URL, Topic: "rahasia-sekali", Token: "tk_rahasia"}
+	if _, err := v.ConnectNotify(ctx, "bukan ini passwordnya", ch, "Asia/Jakarta"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	if s, err := v.ConnectNotify(ctx, testPassword, ch, "Asia/Jakarta"); err != nil || s.Pending == nil {
+		t.Fatalf("connect: %+v, %v", s, err)
+	}
+	if s, err := v.API.ConfirmNotify(ctx, strings.TrimPrefix(titles[0], "BitWizard: Kode ")); err != nil || len(s.Channels) != 1 {
+		t.Fatalf("confirm: %+v, %v", s, err)
+	}
+	if s, err := v.API.TestNotify(ctx, api.NotifyNtfy); err != nil || s.Channels[0].LastAt == 0 {
+		t.Fatalf("test: %+v, %v", s, err)
+	}
+	if s, err := v.API.BackupNow(ctx); err != nil || s.Problem != "" {
+		t.Fatalf("backup: %+v, %v", s, err)
+	}
+	file, err := v.API.LatestBackup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBackup([]byte(file.Content), testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rehearsal := range []bool{true, false} {
+		titles = nil
+		next := newEnv(t)
+		if err := Recover(ctx, next.api(), b, next.token, !rehearsal); err != nil {
+			t.Fatal(err)
+		}
+		next.notices.Run(ctx)
+		s, err := next.notices.Status(ctx)
+		if want := map[bool]string{true: "", false: "BitWizard: Vault dipulihkan"}[rehearsal]; err != nil || strings.Join(titles, "|") != want || (len(s.Channels) == 0) != rehearsal {
+			t.Errorf("rehearsal %t: status = %+v, %v, messages = %q", rehearsal, s, err, titles)
+		}
+	}
+
+	titles = nil
+	if s, err := v.DisconnectNotify(ctx, testPassword, api.NotifyNtfy); err != nil || len(s.Channels) != 0 {
+		t.Fatalf("disconnect: %+v, %v", s, err)
+	}
+	if strings.Join(titles, "|") != "BitWizard: Notifikasi ke sini dimatikan" {
+		t.Errorf("messages = %q", titles)
+	}
+	if s, err := v.API.CancelNotify(ctx); err != nil || s.Pending != nil {
+		t.Errorf("cancel: %+v, %v", s, err)
+	}
+	if bytes.Contains(e.logs.Bytes(), []byte("rahasia")) {
+		t.Error("the server's log holds a secret of the channel")
 	}
 }
 
