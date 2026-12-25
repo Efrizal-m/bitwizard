@@ -6,12 +6,15 @@
 // command-line client keeps there too, an encrypted copy of the vault and the session
 // token; the key of an unlocked vault only in session storage, which is in memory, out of
 // reach of web pages, and gone when the browser closes.
-import { EVERY_SITE, accessTo } from './access.js';
+import { EVERY_SITE } from './access.js';
 import { core, stop } from './core.js';
 
 const LOCK_AFTER = 15; // minutes away from the computer
 const OFFER_FOR = 10; // minutes that a login which was sent to a site can still be saved
 const { local, session } = chrome.storage;
+
+// Scripts in web pages have no business in here either. Firefox has no such switch.
+local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -60,12 +63,12 @@ async function lock() {
   await showState();
 }
 
-/** Removes the vault from this browser, and the access that it had asked for with it. */
+/** Removes the vault from this browser, and with it every access that was asked for. */
 async function forget() {
-  const { server } = await call('status');
   await Promise.all([local.remove('state'), lock()]);
   await setOffering({ on: false });
-  if (server) await chrome.permissions.remove(accessTo(server));
+  const { origins } = await chrome.permissions.getAll();
+  if (origins.length) await chrome.permissions.remove({ origins });
 }
 
 let syncing = null;

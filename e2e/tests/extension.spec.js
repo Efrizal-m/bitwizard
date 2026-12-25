@@ -223,6 +223,7 @@ test('offers to save after signing in, once that is switched on', async ({ chrom
   await offer.click();
   await expect(offer).not.toBeChecked();
   expect((await settings.evaluate(() => chrome.permissions.getAll())).origins).toEqual(['https://vault.example/*']);
+  expect(await settings.evaluate(() => chrome.scripting.getRegisteredContentScripts())).toEqual([]);
   await login('forum.example', { user: 'lain', pass: 'rahasia-2' });
   await pause(500);
   expect(await kept()).not.toContain('rahasia-2');
@@ -317,6 +318,14 @@ test('forgets the vault when the device is revoked or signed out', async ({ chro
   expect(await settings.evaluate(() => chrome.permissions.getAll())).toMatchObject({ origins: [] });
   await server.cli('login', '--server', server.url, '--email', email);
   expect(await server.cli('sessions')).not.toContain('Ekstensi');
+
+  // A damaged copy is no use to anybody. Signing in again brings a new one.
+  await connect(chrome);
+  await (await chrome.worker()).evaluate(() => chrome.storage.local.set({ state: '{"items":' }));
+  await chrome.stopWorker();
+  await chrome.visit('vault.example');
+  await expect((await chrome.popup()).getByRole('button', { name: 'Masuk lagi' })).toBeVisible();
+  expect(await stored()).not.toContain('state');
 });
 
 test('copies a password and wipes the clipboard after thirty seconds', async ({ chrome, server }) => {
@@ -348,12 +357,13 @@ test('answers its own pages only', async ({ chrome, server }) => {
     const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func: async () => {
       const answers = [];
       for (const method of ['list', 'status', 'lock']) answers.push(await chrome.runtime.sendMessage({ method }).catch((err) => err.message) ?? 'no answer');
-      return [answers, await chrome.storage.session.get().catch((err) => err.message)];
+      for (const storage of [chrome.storage.session, chrome.storage.local]) answers.push(await storage.get().catch((err) => err.message));
+      return answers;
     } });
     return result;
   });
-  expect(fromPage[0]).toEqual(['no answer', 'no answer', 'no answer']);
-  expect(fromPage[1]).toContain('Access to storage is not allowed');
+  const closed = expect.stringContaining('Access to storage is not allowed');
+  expect(fromPage).toEqual(['no answer', 'no answer', 'no answer', closed, closed]);
   await expect(popup.getByRole('button', { name: 'Isi Toko' })).toBeVisible();
   expect(await chrome.page.evaluate(() => typeof globalThis.chrome?.runtime?.sendMessage)).toBe('undefined');
 });
