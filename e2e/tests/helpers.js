@@ -173,7 +173,7 @@ export { expect };
  * its own, and every now and then that gets stuck in the browsers of Playwright. Its
  * Firefox has the vault on the screen, but Playwright still sees the empty page from
  * before. (A bare page with only that header does the same.) Its WebKit receives the whole
- * page and then does nothing with it, about once in 3000 visits. A second try works.
+ * page and then does nothing with it, about once in 5000 visits. A second try works.
  */
 export async function visit(page, { url }) {
   if (test.info().project.use.defaultBrowserType === 'chromium') await page.goto(url);
