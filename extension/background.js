@@ -256,7 +256,12 @@ async function clearClipboard() {
     await navigator.clipboard.writeText(' ');
     return;
   }
+  // There can only be one, and one is left over if the browser stopped this script below.
+  if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
   await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['CLIPBOARD'], justification: 'Wipes a copied password from the clipboard' });
+  // The page has given its order by now, but the browser forgets it if the page is gone
+  // before it got around to that.
+  await new Promise((resolve) => { setTimeout(resolve, 1000); });
   await chrome.offscreen.closeDocument();
 }
 

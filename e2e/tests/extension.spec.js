@@ -388,6 +388,20 @@ test('copies a password and wipes the clipboard after thirty seconds', async ({ 
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   expect(await clipboard()).toBe(shop.password);
   await expect.poll(clipboard, { timeout: 45_000, intervals: [1000] }).toBe(' ');
+
+  // Every time, too: the browser used to lose the order now and then. And also if it has
+  // stopped the background script halfway through the time before.
+  await chrome.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://toko.example' });
+  const worker = await chrome.worker();
+  const helper = () => worker.evaluate(() => globalThis.chrome.offscreen.hasDocument());
+  await expect.poll(helper).toBe(false);
+  await worker.evaluate(() => globalThis.chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['CLIPBOARD'], justification: 'left over' }));
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(() => navigator.clipboard.writeText('rahasia'));
+    await worker.evaluate(() => globalThis.chrome.alarms.onAlarm.dispatch({ name: 'clipboard' }));
+    await expect.poll(clipboard, { timeout: 5000 }).toBe(' ');
+    await expect.poll(helper).toBe(false);
+  }
 });
 
 test('answers its own pages only', async ({ chrome, server }) => {
