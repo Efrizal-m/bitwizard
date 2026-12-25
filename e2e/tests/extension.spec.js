@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, allow, connect, email, fillSignIn, master, pause, press, seed } from './extension.js';
-import { enableTwoFactor, formerPasswords, openAccount, signIn, totp } from './helpers.js';
+import { enableTwoFactor, formerPasswords, openAccount, passkeyDevice, signIn, totp } from './helpers.js';
 
 const vault = { url: 'https://vault.example' };
 const shop = { name: 'Toko', sites: ['toko.example'], username: email, password: 'kunci-toko-1' };
@@ -50,6 +50,37 @@ test('connects once the browser allows it, with a two-factor code', async ({ chr
   await chrome.page.bringToFront();
   await openAccount(chrome.page, 'Perangkat');
   await expect(chrome.page.getByText('Ekstensi Chrome di Linux')).toBeVisible();
+});
+
+test('connects with a code from the web vault if there are only passkeys', async ({ chrome, server }) => {
+  test.slow();
+  await seed(server, [shop]);
+  const { page } = chrome;
+  await passkeyDevice(page);
+  await signIn(page, vault);
+  await openAccount(page, 'Verifikasi dua langkah');
+  await page.getByRole('button', { name: 'Buat passkey' }).click();
+  await page.getByLabel('Master password').fill(master);
+  await page.getByRole('button', { name: 'Buat passkey' }).click();
+  await page.getByRole('button', { name: 'Sudah saya catat' }).click();
+
+  const settings = await chrome.settings();
+  await fillSignIn(settings);
+  await allow();
+  await expect(settings.getByText('Passkey belum bisa dipakai di sini.')).toBeVisible();
+  await settings.getByLabel('Kode verifikasi').fill('1234 5678');
+  await settings.getByRole('button', { name: 'Lanjutkan' }).click();
+  await expect(settings.getByRole('alert')).toContainText('Kode salah, sudah pernah dipakai');
+
+  await page.bringToFront();
+  await page.getByRole('button', { name: 'Buat kode', exact: true }).click();
+  await page.getByLabel('Master password').fill(master);
+  await page.getByRole('button', { name: 'Buat kode' }).click();
+  const code = await page.locator('.usercode').innerText();
+  await settings.bringToFront();
+  await settings.getByLabel('Kode verifikasi').fill(code);
+  await settings.getByRole('button', { name: 'Lanjutkan' }).click();
+  await expect(settings.getByRole('heading', { name: 'Ekstensi tersambung' })).toBeVisible();
 });
 
 test('fills with one key press, or from the popup', async ({ chrome, server }) => {

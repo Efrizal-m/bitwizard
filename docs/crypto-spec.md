@@ -187,6 +187,24 @@ dikirim ke server baru bersama token setup. Server baru tidak pernah menerima ma
   `SHA-256("bitwizard/v1/recovery-code" 0x00 kode)`.
 - Kode yang salah dihitung sebagai login yang gagal, jadi ikut dibatasi.
 
+Passkey mengikuti [Web Authentication Level 3](https://www.w3.org/TR/webauthn-3/):
+
+- Perangkat membuat pasangan kunci (ES256, atau RS256 di sebagian komputer lama). Server hanya menyimpan bagian
+  publiknya, ID-nya, alamat halaman tempat ia dibuat, namanya, dan hitungan tanda tangannya.
+- Setiap permintaan memuat challenge 32 byte acak. Server mengingatnya di memori selama lima menit, untuk satu
+  jawaban dan satu keperluan: masuk, mengubah verifikasi dua langkah, atau mendaftarkan passkey baru. Dua yang
+  terakhir juga terikat ke sesi yang memintanya.
+- Jawaban diterima kalau alamat halamannya persis sama dengan saat passkey itu didaftarkan, termasuk portnya, halaman itu
+  tidak berada di dalam halaman lain, ada orang yang menyetujuinya, dan tanda tangannya cocok. Passkey yang menghitung
+  tanda tangannya juga harus selalu maju. Kalau tidak, bisa jadi ada salinannya.
+- PIN atau biometrik tidak diwajibkan server, karena faktor pertamanya sudah master password. Keterangan tentang merek
+  perangkat (attestation) tidak diminta dan tidak diperiksa.
+- Kode untuk masuk di tempat lain terdiri dari delapan angka acak. Membuatnya butuh master password dan passkey, bukan
+  kode lain. Ia hanya ada di memori server, berlaku lima menit, dan sekali pakai.
+
+Backup memuat passkey bersama setelan lainnya. Versi isi backup (`version`) lalu menjadi 2, supaya program lama yang
+belum mengenal passkey menolaknya, dan tidak memulihkan akun tanpa langkah keduanya. Tanpa passkey, versinya tetap 1.
+
 Verifikasi dua langkah melindungi login ke server, bukan enkripsinya. Orang yang sudah memegang salinan
 database atau file backup tidak terhalang olehnya.
 
@@ -220,6 +238,9 @@ menghasilkan byte yang sama persis dengan referensi itu, baik pada build native 
 make test        # native
 make test-wasm   # GOOS=js GOARCH=wasm, dijalankan dengan Node.js
 ```
+
+Pemeriksaan passkey diuji dengan vektor dari spesifikasinya sendiri, bagian 16, di
+`internal/webauthn/testdata/vectors.json`.
 
 ## Batasan yang diketahui
 

@@ -53,6 +53,10 @@ mengakses alamat itu.
 Alamatnya harus `https://`, misalnya dari [Tailscale](akses-hp.md). Lewat terowongan SSH, alamat
 `http://127.0.0.1:8222` juga bisa.
 
+Kalau verifikasi dua langkah aktif, ekstensi lalu meminta kode dari aplikasi autentikator. Passkey belum bisa dipakai di
+ekstensi. Sebagai gantinya, buka web vault, Akun, Verifikasi dua langkah, tekan **Buat kode**, lalu ketik kode itu di
+ekstensi.
+
 ## Memakainya
 
 | Tombol | Yang terjadi |

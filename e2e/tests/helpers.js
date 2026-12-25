@@ -254,23 +254,19 @@ export async function openAccount(page, part) {
 /**
  * Gives the browser a device that keeps passkeys. Chromium has one for tests, with all of its
  * own rules around it. In the others, which have none, Playwright answers in their place.
- * dismiss makes the user say no from now on, or yes again.
+ * dismiss makes the user say no from now on, or yes again, until the page is loaded again.
  */
 export async function passkeyDevice(page) {
   const context = page.context();
-  await context.addInitScript(() => {
-    globalThis.PublicKeyCredential ??= class {}; // WebKit has no passkeys at all on Linux
-    for (const method of ['create', 'get']) {
-      const real = navigator.credentials?.[method];
-      if (!real) continue;
-      navigator.credentials[method] = function ask(...args) {
-        if (sessionStorage.getItem('dismiss')) return Promise.reject(new DOMException('The user said no.', 'NotAllowedError'));
-        return real.apply(this, args);
-      };
+  const dismiss = (no) => page.evaluate((refuse) => {
+    const { credentials } = navigator;
+    globalThis.answers ??= { create: credentials.create, get: credentials.get };
+    for (const [method, answer] of Object.entries(globalThis.answers)) {
+      credentials[method] = refuse ? () => Promise.reject(new DOMException('The user said no.', 'NotAllowedError')) : answer;
     }
-  });
-  const dismiss = (no) => page.evaluate((value) => (value ? sessionStorage.setItem('dismiss', 'yes') : sessionStorage.removeItem('dismiss')), no);
-  if (test.info().project.use.defaultBrowserType !== 'chromium') {
+  }, no);
+  if (test.info().project.use.defaultBrowserType !== 'chromium' && !test.info().project.name.startsWith('extension')) {
+    await context.addInitScript(() => { globalThis.PublicKeyCredential ??= class {}; }); // WebKit has no passkeys at all on Linux
     await context.credentials.install();
     return { dismiss, count: async () => (await context.credentials.get()).length };
   }

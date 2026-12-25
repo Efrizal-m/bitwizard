@@ -116,9 +116,11 @@ mencoba lagi setiap jam. Supaya kamu juga tahu saat tidak membuka BitWizard, atu
 
 5. Klik **Pulihkan dari backup**. Isi token setup, pilih filenya, dan ketik master password yang berlaku
    saat backup itu dibuat. File dibuka di browser, jadi master password tidak dikirim ke server.
-6. Masuk seperti biasa. Kode verifikasi dari aplikasi autentikator tetap berlaku.
-7. Kalau memakai HP, jalankan `bitwizard-tailscale` di server baru dan hapus server lama dari daftar
-   mesin Tailscale.
+6. Masuk seperti biasa. Kode verifikasi dari aplikasi autentikator tetap berlaku. Passkey belum bisa dipakai di alamat
+   ini, jadi kalau hanya itu langkah keduamu, pakai salah satu kode pemulihan.
+7. Kalau memakai HP, hapus dulu server lama dari [daftar mesin
+   Tailscale](https://login.tailscale.com/admin/machines), lalu jalankan `bitwizard-tailscale` di server baru. Dengan
+   urutan ini alamatnya tetap sama, sehingga passkey-mu berlaku lagi.
 
 Backup ke Google Drive dan notifikasi berlanjut sendiri dari server baru. Lewat CLI, langkah 5 menjadi:
 

@@ -40,6 +40,9 @@ buka [daftar mesin](https://login.tailscale.com/admin/machines), klik menu di ba
    masuknya di sana, bukan di Safari.
 4. Supaya vault tetap bisa dibuka saat server mati atau HP tidak ada sinyal, buka Akun, **Akses offline**, lalu
    tekan **Simpan salinan**. Coba sekali: matikan Tailscale dan data seluler, lalu buka BitWizard lagi.
+5. Di alamat ini [passkey](web-vault.md#verifikasi-dua-langkah) bisa dipakai sebagai langkah kedua saat masuk. Buat di
+   Akun, **Verifikasi dua langkah**. Passkey terikat ke alamatnya, jadi jangan ganti nama server ini di Tailscale
+   sesudahnya.
 
 Di laptop, alamat ini menggantikan terowongan SSH. Terowongan tetap bisa dipakai sebagai cadangan.
 CLI memakai alamat yang sama:
@@ -50,7 +53,8 @@ bwz login --server https://bitwizard.nama-jaringan.ts.net --email kamu@example.c
 
 ## Kalau HP hilang
 
-1. Di BitWizard, buka Akun, Perangkat, lalu keluarkan HP itu.
+1. Di BitWizard, buka Akun, Perangkat, lalu keluarkan HP itu. Kalau ada passkey di HP itu, hapus di Akun, Verifikasi
+   dua langkah.
 2. Hapus HP itu dari [daftar mesin Tailscale](https://login.tailscale.com/admin/machines). Sejak itu HP
    tidak bisa lagi mencapai server.
 3. Kalau vault mungkin sedang terbuka saat HP hilang, ganti master password dan password akun-akun
@@ -65,7 +69,7 @@ atau mudah ditebak, anggap isinya bisa terbuka, dan ganti juga password di dalam
 - Koneksi terenkripsi dari perangkatmu sampai ke server. Tailscale mengatur siapa boleh tersambung,
   tetapi tidak bisa membaca isinya.
 - Orang yang menguasai akun Tailscale-mu bisa menambahkan perangkatnya ke jaringanmu dan membuka halaman
-  masuk BitWizard. Ia tetap butuh master password, dan kode verifikasi kalau kamu mengaktifkannya di
+  masuk BitWizard. Ia tetap butuh master password, dan langkah kedua kalau kamu mengaktifkannya di
   Akun, Verifikasi dua langkah.
 - BitWizard sendiri tetap hanya mendengarkan di `127.0.0.1`. Karena Tailscale yang meneruskan
   permintaan, skrip menambahkan `BITWIZARD_TRUST_PROXY=1` di `/etc/bitwizard/bitwizard.env`, supaya

@@ -11,9 +11,9 @@ mengirim pesan percobaan.
 | Kejadian | Keterangan |
 |---|---|
 | Login baru | Setiap kali ada perangkat yang masuk. Membuka kunci vault di perangkat yang sudah masuk tidak dihitung. |
-| Percobaan masuk gagal berulang kali | Lima kali salah dalam 24 jam, baik master password maupun kode verifikasi. Paling sering satu pesan per jam, berisi jumlahnya. Percobaan ke email lain tidak dihitung, karena tidak mungkin berhasil. |
-| Master password-mu dipakai | Ada yang memasukkan master password yang benar, tetapi tidak melanjutkan dengan kode verifikasi dalam 10 menit. Hanya kalau verifikasi dua langkah aktif. |
-| Keamanan akun berubah | Master password diganti, verifikasi dua langkah diaktifkan atau dimatikan, kode pemulihan dipakai atau diganti, semua perangkat dikeluarkan, vault diekspor, Google Drive diputuskan, atau vault dipulihkan di server baru. |
+| Percobaan masuk gagal berulang kali | Lima kali salah dalam 24 jam, baik master password, kode verifikasi, maupun passkey. Paling sering satu pesan per jam, berisi jumlahnya. Percobaan ke email lain tidak dihitung, karena tidak mungkin berhasil. |
+| Master password-mu dipakai | Ada yang memasukkan master password yang benar, tetapi tidak menyelesaikan langkah kedua dalam 10 menit. Hanya kalau verifikasi dua langkah aktif. |
+| Keamanan akun berubah | Master password diganti, verifikasi dua langkah diaktifkan atau dimatikan, passkey atau aplikasi autentikator ditambah atau dilepas, kode pemulihan dipakai atau diganti, semua perangkat dikeluarkan, vault diekspor, Google Drive diputuskan, atau vault dipulihkan di server baru. |
 | Backup gagal | Setelah dua jam tidak berhasil, lalu seminggu sekali selama belum diperbaiki. Ada pesan lagi begitu backup kembali berjalan. |
 | Tujuan notifikasi berubah | Dikirim ke tujuan yang lama dan ke semua tujuan lain. Tujuan yang diputuskan mendapat satu pesan terakhir. |
 

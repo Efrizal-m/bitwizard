@@ -154,6 +154,37 @@ kalau isinya hanya angka.
 
 Penilaian yang sama berlaku untuk master password baru dan password ekspor.
 
+## Verifikasi dua langkah
+
+Di Akun, Verifikasi dua langkah, kamu bisa mewajibkan langkah kedua setelah master password untuk masuk dari
+perangkat baru. Ada dua cara, dan keduanya boleh dipakai bersama:
+
+| | Passkey | Aplikasi autentikator |
+|---|---|---|
+| Yang kamu lakukan | Sidik jari, wajah, atau PIN perangkat, atau menyentuh security key | Mengetik enam angka dari aplikasi di HP |
+| Berlaku di | Web vault, di alamat tempat passkey itu dibuat | Web vault, ekstensi, dan `bwz`, di alamat mana pun |
+| Di halaman palsu | Tidak berfungsi, karena browser hanya memakainya di alamat aslinya | Kode yang kamu ketik di sana bisa langsung dipakai pencurinya |
+
+Cara yang pertama diaktifkan datang bersama delapan kode pemulihan. Catat di kertas: tanpa itu, HP yang hilang bisa
+membuatmu tidak bisa masuk lagi.
+
+- **Alamat untuk passkey** harus memakai HTTPS dan punya nama, jadi siapkan [Tailscale](akses-hp.md) lebih dulu. Di
+  `http://127.0.0.1:8222` passkey tidak bisa dibuat. Lewat terowongan SSH, `http://localhost:8222` bisa, tetapi
+  passkey-nya hanya berlaku di sana. Kalau alamat servermu berubah, passkey yang lama tidak ikut pindah.
+- **Di tempat lain**, yaitu di ekstensi, di `bwz`, dan di perangkat yang tidak menyimpan passkey-mu, masuklah dengan
+  kode. Buka halaman ini di perangkat yang punya passkey, lalu tekan **Buat kode**. Kodenya berlaku lima menit untuk
+  satu kali masuk.
+- **Passkey bisa tersinkron** ke perangkatmu yang lain oleh pengelola password dari Google, Apple, atau yang lain. Kalau
+  begitu, satu passkey cukup untuk semuanya. Paling banyak ada delapan, karena sebagian security key tidak bisa
+  menjawab kalau ditanya lebih dari itu.
+- **Mengubah apa pun** di halaman itu butuh master password dan salah satu langkah kedua yang sudah ada.
+- **Menghapus passkey di sini** membuatnya tidak berlaku lagi. Di HP atau pengelola password-mu ia masih tampil sampai
+  kamu menghapusnya di sana.
+
+Passkey tidak menggantikan master password, karena hanya master password yang bisa membuka enkripsi vault. Perangkat
+yang sudah masuk juga tetap dibuka dengan master password saja. Kalau aplikasi autentikator ikut dipakai, kode darinya
+tetap bisa ditipu lewat halaman palsu. Jadi ketik kode hanya di alamat yang benar.
+
 ## Perlindungan halaman
 
 - Content-Security-Policy hanya mengizinkan file dari server sendiri. Tidak ada skrip atau gaya inline,
