@@ -94,6 +94,13 @@ test('ntfy and email are used once the owner has the code from there', async ({ 
   await page.getByRole('button', { name: 'ntfy', exact: true }).click();
   await expect(page.getByLabel('Topik', { exact: true })).toHaveValue(/^bitwizard(-[a-z]+){4,}$/);
   const topic = await page.getByLabel('Topik', { exact: true }).inputValue();
+  // What is wrong with a setting shows up even if that is folded away.
+  await page.getByText('Pakai server ntfy sendiri').click();
+  await leaf(page).getByLabel('Server', { exact: true }).fill('ntfy.example');
+  await page.getByText('Pakai server ntfy sendiri').click();
+  await leaf(page).getByLabel('Master password').fill(master);
+  await page.getByRole('button', { name: 'Kirim kode' }).click();
+  await expect(leaf(page).getByLabel('Server', { exact: true })).toBeVisible();
   await connect(page, 'ntfy', { Server: 'http://ntfy.example' }, 'Kirim kode');
   await expect(page.getByRole('alert')).toContainText('alamat server ntfy diawali https://');
   await leaf(page).getByLabel('Server', { exact: true }).fill(ntfy.url);
@@ -138,7 +145,14 @@ test('says so when messages do not go out', async ({ page, server }) => {
   await createAccount(page, server);
   await openAccount(page, 'Notifikasi');
   await connect(page, 'Telegram', { 'Token bot': botToken }, 'Lanjutkan');
-  telegram.open(await page.getByRole('link', { name: 'Buka di Telegram' }).getAttribute('href'));
+  const link = page.getByRole('link', { name: 'Buka di Telegram' });
+  await expect(link).toBeVisible();
+  // Another device calls it off, which is not to be taken for an arrival.
+  expect(await page.evaluate(() => fetch('/api/v1/notify/cancel', { method: 'POST' }).then((res) => res.status))).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Pilih tujuan' })).toBeVisible();
+  expect(await page.getByText('Notifikasi lewat Telegram aktif.').isVisible()).toBe(false); // it would go away by itself
+  await connect(page, 'Telegram', { 'Token bot': botToken }, 'Lanjutkan');
+  telegram.open(await link.getAttribute('href'));
   await expect(page.getByText('Notifikasi lewat Telegram aktif.')).toBeVisible();
   await expect.poll(() => telegram.messages.length).toBe(1);
 

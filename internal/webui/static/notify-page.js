@@ -134,7 +134,10 @@ export async function notifyPage(app) {
       }, 'Salin'), topic.input.nextSibling);
       topicIdea ??= app.call('passphrase', { words: 4 });
       topicIdea.then((words) => { topic.input.value ||= `bitwizard-${words}`; }, app.report);
-      const server = field('Server', { type: 'url', required: true, value: 'https://ntfy.sh', spellcheck: 'false' });
+      const server = field('Server', {
+        type: 'url', required: true, value: 'https://ntfy.sh', spellcheck: 'false',
+        oninvalid: (event) => { event.target.closest('details').open = true; }, // or nobody sees what is wrong
+      });
       const token = passwordField('Token akses', { hint: 'Hanya untuk topik yang dilindungi.' });
       token.input.required = false;
       return [
@@ -202,7 +205,7 @@ export async function notifyPage(app) {
         const now = await app.call('notify');
         if (shown.pending !== pending) return;
         if (now.pending?.url === pending.url) poll(pending);
-        else if (!now.pending && !now.problem) arrived(now, pending.kind);
+        else if (!now.pending && !now.problem && now.channels.some((c) => c.kind === pending.kind)) arrived(now, pending.kind);
         else show(now);
       } catch (err) {
         if (err.code === 'unreachable') poll(pending);
