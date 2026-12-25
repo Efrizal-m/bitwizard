@@ -113,7 +113,7 @@ export async function offlinePage(app) {
       h('ul', { class: 'facts' },
         h('li', {}, 'Salinannya terenkripsi, dan hanya terbuka dengan master password.'),
         h('li', {}, 'Tanpa server, isi vault hanya bisa dibaca, disalin, dan diekspor.'),
-        h('li', {}, 'Salinan terhapus saat kamu keluar di perangkat ini. Kalau perangkat ini dikeluarkan dari perangkat lain, salinannya terhapus begitu tersambung lagi ke server.')),
+        h('li', {}, 'Salinan terhapus saat kamu keluar di perangkat ini. Kalau kamu mengeluarkan perangkat ini lewat perangkat lain, salinannya terhapus begitu tersambung lagi ke server.')),
       state.master ? h('p', { class: 'warning' }, 'Master password-mu mudah ditebak, dan orang yang memegang salinan ini bisa mencoba tanpa batas. ',
         h('a', { href: '#/account/password' }, 'Ganti dulu'), '.') : '',
       appleFirst() || h('p', { class: 'warning' }, 'Nyalakan hanya di perangkat milikmu sendiri.'),

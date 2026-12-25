@@ -75,7 +75,7 @@ test('opens without the server, and follows it again when it is back', async ({ 
   await expect(page.locator('.leaf')).toContainText('PIN di dompet');
   expect(await revealed(page)).toBe('Il1O0-kq7#');
   await page.getByRole('button', { name: 'Salin password', exact: true }).click();
-  await expect(page.getByText('Password tersalin.')).toBeVisible();
+  await page.getByText('Password tersalin.').click(); // on a phone it covers the next button
 
   // Changes wait for the server. What has been typed stays.
   await page.getByRole('link', { name: 'Ubah' }).click();

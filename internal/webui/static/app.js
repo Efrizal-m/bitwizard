@@ -140,6 +140,7 @@ const app = {
       app.email = app.stored.email;
       unlockScreen(app, `Salinan vault di perangkat ini, dari ${formatTime(app.stored.synced_at)}.`);
     } catch (err) {
+      if (err.code === 'reset') return; // asked twice
       app.detached = false;
       failureScreen(app, explain(err), 'Kembali', () => start());
     }
@@ -537,7 +538,7 @@ function begin() {
     // What another tab or the browser itself has left over is of no use without a copy.
     if (!wanted) return forgetPage();
   }).catch(() => {});
-  mine.server.catch(() => {}); // whoever waits for it hears about it
+  for (const answer of [mine.copy, mine.server]) answer.catch(() => {}); // whoever waits for it hears about it
   app.server = 'waiting';
 }
 

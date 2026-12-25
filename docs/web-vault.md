@@ -51,8 +51,8 @@ Di Akun, Akses offline, kamu bisa menyimpan salinan vault di browser yang sedang
 BitWizard bisa dibuka di perangkat itu saat server mati atau perangkatnya tidak tersambung. Fitur ini mati
 sampai kamu menyalakannya, dan berlaku per browser.
 
-- **Yang disimpan** ada dua. Halaman BitWizard, oleh service worker, dan salinan vault, di IndexedDB.
-  Salinan itu sama dengan yang ada di server: email, vault key yang terbungkus, dan item yang terenkripsi.
+- **Yang disimpan** ada dua: halaman BitWizard, oleh service worker, dan salinan vault, di IndexedDB. Isi
+  salinan itu sama dengan yang dipegang server: email, vault key yang terbungkus, dan item yang terenkripsi.
 - **Membukanya** tetap butuh master password. Verifikasi dua langkah tidak ikut ditanyakan, karena itu urusan
   server. Jadi orang yang memegang perangkatnya bisa menebak master password tanpa batas percobaan, dan yang
   menahannya hanya Argon2id dan master password yang kuat.
@@ -64,8 +64,8 @@ sampai kamu menyalakannya, dan berlaku per browser.
   dibuka dari salinan, lalu disamakan dengan server sebelum ditampilkan. Kalau server butuh lebih dari
   1,5 detik, salinannya tampil lebih dulu.
 
-Salinan dihapus saat kamu keluar di perangkat itu, atau saat kamu menekan Hapus salinan. Kalau perangkat itu
-dikeluarkan dari perangkat lain, sesinya kedaluwarsa, atau master password diganti di perangkat lain, salinannya
+Salinan dihapus saat kamu keluar di perangkat itu, atau saat kamu menekan Hapus salinan. Kalau kamu mengeluarkan
+perangkat itu atau mengganti master password lewat perangkat lain, atau kalau sesinya kedaluwarsa, salinannya
 dihapus begitu perangkat itu menghubungi server. Sebelum itu, salinannya masih bisa dibuka dengan master password
 yang lama.
 
@@ -77,7 +77,7 @@ revisi tertentu.
 
 Browser boleh menghapus salinan ini sendiri, misalnya saat ruang penyimpanan hampir habis. Safari menghapusnya
 kalau BitWizard tidak dibuka selama 7 hari, kecuali BitWizard sudah ditambahkan ke Layar Utama. Akses offline butuh
-HTTPS, atau alamat `localhost` lewat terowongan SSH.
+HTTPS, atau alamat `127.0.0.1` lewat terowongan SSH.
 
 ## Password lama
 
