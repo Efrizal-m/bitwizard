@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Efrizal-m/bitwizard/internal/api"
 )
@@ -29,25 +30,34 @@ func TestLive(t *testing.T) {
 	t.Run("ntfy.sh", func(t *testing.T) {
 		b := newBench(t, nil)
 		topic := "bitwizard-test-" + strings.NewReplacer("_", "a", "-", "b").Replace(secretCode())
-		received := func() []ntfyMessage {
-			resp, err := http.Get(ntfyURL + "/" + topic + "/json?poll=1")
-			b.must(err)
-			defer resp.Body.Close()
+		// received returns what somebody who subscribes to the topic gets to see. It takes a
+		// moment until a message can be found there.
+		received := func(expected int) []ntfyMessage {
 			var out []ntfyMessage
-			for lines := bufio.NewScanner(resp.Body); lines.Scan(); {
-				var m struct {
-					ntfyMessage
-					Event string `json:"event"`
+			for range 20 {
+				resp, err := http.Get(ntfyURL + "/" + topic + "/json?poll=1")
+				b.must(err)
+				out = nil
+				for lines := bufio.NewScanner(resp.Body); lines.Scan(); {
+					var m struct {
+						ntfyMessage
+						Event string `json:"event"`
+					}
+					b.must(json.Unmarshal(lines.Bytes(), &m))
+					if m.Event == "message" {
+						out = append(out, m.ntfyMessage)
+					}
 				}
-				b.must(json.Unmarshal(lines.Bytes(), &m))
-				if m.Event == "message" {
-					out = append(out, m.ntfyMessage)
+				resp.Body.Close()
+				if len(out) >= expected {
+					break
 				}
+				time.Sleep(time.Second)
 			}
 			return out
 		}
 		b.must(b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyNtfy, Server: ntfyURL, Topic: topic}, "Asia/Jakarta", b.by()))
-		got := received()
+		got := received(1)
 		if len(got) != 1 {
 			t.Fatalf("messages = %+v", got)
 		}
@@ -57,7 +67,7 @@ func TestLive(t *testing.T) {
 		if s := b.status().Channels[0]; s.Problem != "" || s.Name != shownName(api.NotifyChannel{Kind: api.NotifyNtfy, Topic: topic, Name: topic}) {
 			t.Errorf("status = %+v", s)
 		}
-		got = received()
+		got = received(2)
 		if len(got) != 2 || got[1].Topic != topic || got[1].Title != "BitWizard: Login baru" || got[1].Priority != 4 ||
 			!strings.HasPrefix(got[1].Message, "Ponsel Ayu masuk ke BitWizard.\n\nWaktu: 31 Jan 2027, 22.38 WIB\n") {
 			t.Errorf("messages = %+v", got)

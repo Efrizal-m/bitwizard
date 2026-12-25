@@ -284,19 +284,18 @@ func (n *Notifier) bidFarewell(ctx context.Context, ch api.NotifyChannel, by Eve
 // Disconnect ends the use of a channel, after what is still waiting for it and a last
 // message have gone out.
 func (n *Notifier) Disconnect(ctx context.Context, kind string, by Event) error {
-	cfg, err := n.config(ctx)
+	line := n.lines[kind]
+	if line == nil {
+		return ErrUnknown
+	}
+	line.Lock()
+	defer line.Unlock()
+	cfg, ch, err := n.channel(ctx, kind)
 	if err != nil {
 		return err
 	}
-	ch := find(cfg, kind)
-	if ch == nil {
-		return ErrUnknown
-	}
-	line := n.lines[kind]
-	line.Lock()
-	defer line.Unlock()
 	by.At = n.Now().UnixMilli()
-	n.deliverTo(ctx, *ch)
+	n.deliverTo(ctx, kind)
 	n.bidFarewell(ctx, *ch, by, zoneOf(cfg))
 	err = changeConfig(ctx, n.Store, n.Ring, func(cfg *api.NotifyConfig) { cfg.Channels = without(cfg, kind) })
 	if err != nil {
@@ -314,17 +313,16 @@ func (n *Notifier) Disconnect(ctx context.Context, kind string, by Event) error 
 
 // Test sends a message now. Status tells how it went.
 func (n *Notifier) Test(ctx context.Context, kind string) error {
-	cfg, err := n.config(ctx)
+	line := n.lines[kind]
+	if line == nil {
+		return ErrUnknown
+	}
+	line.Lock()
+	defer line.Unlock()
+	cfg, ch, err := n.channel(ctx, kind)
 	if err != nil {
 		return err
 	}
-	ch := find(cfg, kind)
-	if ch == nil {
-		return ErrUnknown
-	}
-	line := n.lines[kind]
-	line.Lock()
-	defer line.Unlock()
 	err = n.send(ctx, *ch, trial(n.Now().UnixMilli(), zoneOf(cfg)))
 	n.note(ctx, kind, 0, err)
 	if err == nil {

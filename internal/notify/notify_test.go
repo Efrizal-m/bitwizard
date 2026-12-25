@@ -3,11 +3,14 @@ package notify
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
 	"mime"
 	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -718,6 +721,98 @@ func TestNobodyDisconnectsUnnoticed(t *testing.T) {
 	}
 }
 
+// A full disk must not make the same message arrive every minute.
+func TestNothingIsSentTwiceWhenTheDiskIsFull(t *testing.T) {
+	f := newNtfy(t)
+	b := newBench(t, nil)
+	b.connectNtfy(f)
+	b.Tell(t.Context(), b.event("login_success", "satu"))
+	b.Tell(t.Context(), b.event("login_success", "dua"))
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(b.dir, "bitwizard.db"))
+	b.must(err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TRIGGER full BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	b.must(err)
+	for range 5 {
+		b.later(time.Minute)
+	}
+	if m := f.messages(); len(m) != 2 || !strings.HasPrefix(m[0].Message, "satu") || !strings.HasPrefix(m[1].Message, "dua") {
+		t.Fatalf("messages = %+v", m)
+	}
+	_, err = db.Exec(`DROP TRIGGER full`)
+	b.must(err)
+	b.Tell(t.Context(), b.event("login_success", "tiga"))
+	b.turn()
+	if m := f.messages(); len(m) != 3 || !strings.HasPrefix(m[2].Message, "tiga") {
+		t.Errorf("messages = %+v", m)
+	}
+	if s := b.status().Channels[0]; s.Waiting != 0 {
+		t.Errorf("status = %+v", s)
+	}
+}
+
+func TestOnlyTheRealServiceCountsAsDelivery(t *testing.T) {
+	// A server that sends everybody to its login page, as some proxies do.
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		io.WriteString(w, `{"id":"x"}`)
+	}))
+	defer page.Close()
+	polite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "<h1>Selamat datang</h1>") }))
+	defer polite.Close()
+	b := newBench(t, nil)
+	for _, server := range []string{page.URL, polite.URL} {
+		b.wantCode(b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyNtfy, Server: server, Topic: topic}, "", b.by()), api.CodeNotifyRefused)
+	}
+}
+
+func TestAClockThatIsSetBackHoldsNothingUp(t *testing.T) {
+	f := newNtfy(t)
+	b := newBench(t, nil)
+	b.connectNtfy(f)
+	for range manyWrong {
+		b.Tell(t.Context(), b.event("login_failed", ""))
+	}
+	f.answer(500)
+	b.turn()
+	f.answer(200)
+	b.now = b.now.Add(-1000 * time.Hour)
+	b.turn()
+	for range manyWrong {
+		b.Tell(t.Context(), b.event("login_failed", ""))
+	}
+	b.turn()
+	if n := len(f.messages()); n != 2 {
+		t.Errorf("%d messages after the clock was set back", n)
+	}
+}
+
+func TestAChannelIsReplacedWhileAMessageIsOnItsWay(t *testing.T) {
+	old, fresh := newNtfy(t), newNtfy(t)
+	b := newBench(t, nil)
+	b.connectNtfy(old)
+	hold := make(chan struct{})
+	old.mu.Lock()
+	old.silent, old.status = hold, 500
+	old.mu.Unlock()
+	b.Tell(t.Context(), b.event("login_success", "x"))
+	done := make(chan struct{})
+	go func() { b.turn(); close(done) }()
+	time.Sleep(20 * time.Millisecond) // the old one lets the message wait
+	b.connectNtfy(fresh)
+	close(hold)
+	<-done
+	if got := titles(fresh.messages()); got != "Login baru" {
+		t.Errorf("messages = %s", got)
+	}
+	if s := b.status().Channels[0]; s.Problem != "" || s.Waiting != 0 {
+		t.Errorf("the new channel answers for the old one: %+v", s)
+	}
+}
+
 func TestATrialGetsWaitingMessagesMoving(t *testing.T) {
 	f := newNtfy(t)
 	b := newBench(t, nil)
@@ -750,9 +845,13 @@ func TestSecretsStaySecret(t *testing.T) {
 	b.connectTelegram(telegram)
 	b.must(b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyNtfy, Server: ntfy.URL, Topic: topic, Token: "tk_rahasia"}, "", b.by()))
 	b.must(b.Confirm(t.Context(), digits.FindString(ntfy.messages()[0].Title)))
-	b.must(b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyEmail, Server: "localhost", Port: post.port, Username: "budi@gmail.example", Password: mailPassword, To: "budi@example.com"}, "", b.by()))
+	b.must(b.Connect(t.Context(), api.NotifyChannel{Kind: api.NotifyEmail, Server: "localhost", Port: post.port, Username: "budi@gmail.example", Password: mailPassword, To: "budi&ayu@example.com"}, "", b.by()))
 	subject := post.letters[0].Header.Get("Subject")
 	b.must(b.Confirm(t.Context(), digits.FindString(subject)))
+	b.turn()
+	if got := telegram.texts(); !strings.Contains(got[len(got)-1], "email (budi&amp;ayu@example.com)") {
+		t.Errorf("Telegram cannot read this: %q", got[len(got)-1])
+	}
 	// Everything fails, so that every kind of error gets logged.
 	telegram.Close()
 	ntfy.Close()

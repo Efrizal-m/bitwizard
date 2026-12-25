@@ -75,6 +75,12 @@ export class Server {
     return stdout.trim();
   }
 
+  /** Runs a command of the server program next to the server. */
+  async admin(...args) {
+    const { stdout } = await promisify(execFile)(join(bin, 'bitwizardd'), [...args, '--data-dir', this.data], { env: { PATH: process.env.PATH } });
+    return stdout.trim();
+  }
+
   /** Starts the server again with other settings. */
   async restart(env) {
     await this.stop();

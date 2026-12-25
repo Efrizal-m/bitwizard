@@ -182,6 +182,19 @@ func (n *Notifier) config(ctx context.Context) (*api.NotifyConfig, error) {
 	return Load(ctx, n.Store, n.Ring)
 }
 
+// channel returns one of the channels, or ErrUnknown, together with all of them.
+func (n *Notifier) channel(ctx context.Context, kind string) (*api.NotifyConfig, *api.NotifyChannel, error) {
+	cfg, err := n.config(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ch := find(cfg, kind)
+	if ch == nil {
+		return nil, nil, ErrUnknown
+	}
+	return cfg, ch, nil
+}
+
 func zoneOf(cfg *api.NotifyConfig) *time.Location {
 	if cfg != nil && cfg.Zone != "" {
 		if loc, err := time.LoadLocation(cfg.Zone); err == nil {
@@ -284,14 +297,14 @@ func (n *Notifier) change(ctx context.Context, change func(*record)) error {
 	})
 }
 
-// elapsed is the time since a moment in the past. If the clock was set back since then, it
-// is as good as forever, so that nothing waits for the clock to catch up.
-func (n *Notifier) elapsed(at int64) time.Duration {
-	d := n.Now().Sub(time.UnixMilli(at))
-	if d < 0 {
-		return 1<<63 - 1
-	}
-	return d
+// age is the time since a moment. It is negative if the clock was set back since then.
+func (n *Notifier) age(at int64) time.Duration { return n.Now().Sub(time.UnixMilli(at)) }
+
+// passed tells whether a pause is over. If the clock was set back since it began, it is, so
+// that nothing waits for the clock to catch up.
+func (n *Notifier) passed(since int64, pause time.Duration) bool {
+	age := n.age(since)
+	return age < 0 || age >= pause
 }
 
 func (n *Notifier) queue(rec *record, m message, to []string) {
@@ -357,18 +370,19 @@ func (t *tally) add(e Event) {
 func (n *Notifier) sum(rec *record, cfg *api.NotifyConfig) {
 	zone, to := zoneOf(cfg), kinds(cfg, "")
 	wrong := &rec.Wrong
-	wrong.Attempts = slices.DeleteFunc(wrong.Attempts, func(a attempt) bool { return n.elapsed(a.At) > wrongWithin })
-	if len(wrong.Attempts) >= manyWrong && n.elapsed(wrong.ToldAt) >= quiet {
+	wrong.Attempts = slices.DeleteFunc(wrong.Attempts, func(a attempt) bool { return n.age(a.At) > wrongWithin })
+	if len(wrong.Attempts) >= manyWrong && n.passed(wrong.ToldAt, quiet) {
 		n.queue(rec, wrongGuesses(wrong.Attempts, zone), to)
 		*wrong = tally{ToldAt: n.Now().UnixMilli()}
 	}
 
-	half := &rec.Unfinished
-	late := slices.DeleteFunc(slices.Clone(half.Attempts), func(a attempt) bool { return n.elapsed(a.At) < codeWithin })
-	if len(late) > 0 && n.elapsed(half.ToldAt) >= quiet {
-		n.queue(rec, passwordKnown(late, zone), to)
-		half.Attempts = slices.DeleteFunc(half.Attempts, func(a attempt) bool { return n.elapsed(a.At) >= codeWithin })
-		half.ToldAt = n.Now().UnixMilli()
+	half, late := &rec.Unfinished, 0
+	for late < len(half.Attempts) && n.passed(half.Attempts[late].At, codeWithin) {
+		late++
+	}
+	if late > 0 && n.passed(half.ToldAt, quiet) {
+		n.queue(rec, passwordKnown(half.Attempts[:late], zone), to)
+		*half = tally{Attempts: half.Attempts[late:], ToldAt: n.Now().UnixMilli()}
 	}
 }
 
@@ -387,7 +401,7 @@ func (n *Notifier) watch(rec *record, cfg *api.NotifyConfig, backups *api.Backup
 			rec.BackupSince = backups.ProblemSince
 		}
 	}
-	if rec.BackupSince != 0 && n.elapsed(rec.BackupSince) >= backupPatience && n.elapsed(rec.BackupToldAt) >= backupReminder {
+	if rec.BackupSince != 0 && n.passed(rec.BackupSince, backupPatience) && n.passed(rec.BackupToldAt, backupReminder) {
 		n.queue(rec, backupFails(backups.Problem, rec.BackupSince, backups.LastAt, zone), to)
 		rec.BackupToldAt = n.Now().UnixMilli()
 	}
@@ -433,17 +447,15 @@ func (n *Notifier) check(ctx context.Context) error {
 	}
 	var backups *api.BackupStatus
 	if n.Backups != nil {
-		if backups, err = n.Backups(ctx); err != nil {
-			return err
-		}
+		backups, err = n.Backups(ctx)
 	}
-	return n.change(ctx, func(rec *record) {
-		rec.Queue = slices.DeleteFunc(rec.Queue, func(q queued) bool { return n.elapsed(q.At) > keepFor })
+	return errors.Join(err, n.change(ctx, func(rec *record) {
+		rec.Queue = slices.DeleteFunc(rec.Queue, func(q queued) bool { return n.age(q.At) > keepFor })
 		n.sum(rec, cfg)
 		if backups != nil {
 			n.watch(rec, cfg, backups)
 		}
-	})
+	}))
 }
 
 // ---- delivery ----
@@ -459,35 +471,44 @@ func (n *Notifier) deliver(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	for _, ch := range cfg.Channels {
+	for _, kind := range kinds(cfg, "") {
 		wg.Go(func() {
-			line := n.lines[ch.Kind]
-			line.Lock()
-			defer line.Unlock()
-			n.deliverTo(ctx, ch)
+			n.lines[kind].Lock()
+			defer n.lines[kind].Unlock()
+			n.deliverTo(ctx, kind)
 		})
 	}
 	wg.Wait()
 }
 
-// deliverTo sends what is waiting for one channel, oldest first, until nothing is left or
-// the channel fails. The caller holds its line.
-func (n *Notifier) deliverTo(ctx context.Context, ch api.NotifyChannel) {
+// deliverTo sends what is waiting for one kind of channel, oldest first, until nothing is
+// left or the channel fails. The caller holds its line.
+func (n *Notifier) deliverTo(ctx context.Context, kind string) {
 	for ctx.Err() == nil {
-		rec, err := n.recall(ctx)
+		_, ch, err := n.channel(ctx, kind)
+		if errors.Is(err, ErrUnknown) {
+			return // disconnected in the meantime
+		}
+		var rec *record
+		if err == nil {
+			rec, err = n.recall(ctx)
+		}
 		if err != nil {
 			n.Logger.Error("notify: read what is waiting", "err", err)
 			return
 		}
-		next := n.next(rec, ch.Kind)
+		next := n.next(rec, kind)
 		if next == nil {
 			return
 		}
-		err = n.send(ctx, ch, next.Message)
+		err = n.send(ctx, *ch, next.Message)
 		if err != nil && ctx.Err() != nil {
 			return // shutting down is not a failure of the channel
 		}
-		if !n.note(ctx, ch.Kind, next.ID, err) || err != nil {
+		if _, now, _ := n.channel(ctx, kind); now == nil || *now != *ch {
+			continue // it was replaced while this was under way, so this is for the new one
+		}
+		if !n.note(ctx, kind, next.ID, err) || err != nil {
 			return
 		}
 	}
@@ -495,7 +516,7 @@ func (n *Notifier) deliverTo(ctx context.Context, ch api.NotifyChannel) {
 
 // next picks the oldest message for a kind of channel, unless that is resting.
 func (n *Notifier) next(rec *record, kind string) *queued {
-	if d := rec.Channels[kind]; d != nil && d.Tries > 0 && n.elapsed(d.TriedAt).Milliseconds() < d.Wait {
+	if d := rec.Channels[kind]; d != nil && d.Tries > 0 && !n.passed(d.TriedAt, time.Duration(d.Wait)*time.Millisecond) {
 		return nil
 	}
 	n.mu.Lock()

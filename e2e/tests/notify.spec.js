@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, watch, createAccount, signIn, unlock, toList, openAccount, master } from './helpers.js';
+import { test, expect, watch, createAccount, signIn, unlock, toList, openAccount, enableTwoFactor, master } from './helpers.js';
 import { FakeMail, FakeNtfy, FakeTelegram, botToken } from './messengers.js';
 
 const leaf = (page) => page.getByRole('region', { name: 'Isi' });
@@ -44,6 +44,8 @@ test('tells the owner about a sign-in, and about switching that off', async ({ p
   await unlock(page);
   await expect(link).toHaveAttribute('href', address);
   expect(telegram.messages).toEqual([]);
+  const sync = page.getByRole('button', { name: 'Sinkronkan' }); // it asks about the notifications too
+  if (await sync.isVisible()) await sync.click();
   telegram.open(address);
   await expect(page.getByText('Notifikasi lewat Telegram aktif.')).toBeVisible();
   await expect(leaf(page).getByText('@budi_vault_bot')).toBeVisible();
@@ -161,5 +163,12 @@ test('says so when messages do not go out', async ({ page, server }) => {
   await expect.poll(() => telegram.messages.map((m) => m.split('\n')[0])).toEqual(['BitWizard terhubung', 'Pesan percobaan', 'Percobaan masuk gagal berulang kali']);
   await toList(page);
   await expect(page.getByText('Notifikasi gagal terkirim sejak')).toBeHidden();
+
+  // What somebody does on the server itself is no secret either.
+  await enableTwoFactor(page);
+  await expect.poll(() => telegram.messages.at(-1)).toContain('Verifikasi dua langkah diaktifkan dari');
+  expect(await server.admin('disable-2fa')).toContain('is now off for budi@example.com');
+  await server.restart(server.env); // the server looks once a minute, and when it starts
+  await expect.poll(() => telegram.messages.at(-1)).toMatch(/^Verifikasi dua langkah dimatikan\nVerifikasi dua langkah dimatikan\. [^]*Alamat IP: server\n/);
   telegram.stop();
 });
