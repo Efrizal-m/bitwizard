@@ -55,12 +55,16 @@ function secondFactor(app, status, password, { codes = true } = {}) {
     stopAsking();
     if (!place.hidden) code.input.focus();
   });
+  let request = null; // good for one answer, so it stays if the browser's question was dismissed
   return {
     rows: [place],
     extra: here && codes ? [other] : [],
     async get() {
       if (!place.hidden) return { code: code.input.value };
-      return { passkey: await usePasskey(await app.call('askPasskey', { password: password.input.value })) };
+      request ??= await app.call('askPasskey', { password: password.input.value });
+      const passkey = await usePasskey(request);
+      request = null;
+      return { passkey };
     },
   };
 }
@@ -81,7 +85,7 @@ function confirmStep(app, page, status, { title, intro, fields = [], submit, wor
 
 function addPasskey(app, page, status) {
   const name = field('Nama', { required: true, maxlength: 60, value: app.device }, { hint: 'Supaya nanti kamu tahu ini passkey yang mana.' });
-  let request = null; // stays good for a while if the browser's question was dismissed
+  let request = null; // the same goes for this one
   confirmStep(app, page, status, {
     title: 'Buat passkey',
     intro: `${worksHere(status) ? 'Browser bertanya dua kali: konfirmasi dulu dengan passkey yang sudah ada, lalu buat yang baru.'

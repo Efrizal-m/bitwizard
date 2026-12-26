@@ -275,6 +275,35 @@ test('a request that has waited too long is asked for again', async ({ page, ser
   expect(asked).toBe(2); // once for the new request, and once with the answer
 });
 
+test('one request for one answer, also for changes', async ({ page, server }) => {
+  const device = await passkeyDevice(page);
+  await createAccount(page, server);
+  await openAccount(page, PAGE);
+  const late = (path, status) => page.route(`**${path}`,
+    (route) => route.fulfill({ status, json: { code: 'passkey_expired', message: 'too long ago' } }), { times: 1 });
+  await late('/two-factor/passkeys', 409);
+  await makePasskey(page, 'Laptop');
+  await expect(page.getByRole('alert')).toContainText('Waktunya habis');
+  await button(page, 'Buat passkey').click();
+  await noteCodes(page);
+
+  let asked = 0;
+  page.on('request', (request) => { if (request.url().endsWith('/two-factor/passkeys/ask')) asked++; });
+  await button(page, 'Hapus passkey Laptop').click();
+  await page.getByLabel('Master password').fill(master);
+  await device.user('refuses');
+  await button(page, 'Hapus').click();
+  await expect(page.getByRole('alert')).toContainText('Passkey belum dipakai');
+  await device.user('agrees');
+  await late('/two-factor/passkeys/remove', 401);
+  await button(page, 'Hapus').click();
+  await expect(page.getByRole('alert')).toContainText('Waktunya habis');
+  expect(asked).toBe(1); // nobody has answered the first time
+  await button(page, 'Hapus').click();
+  await expect(page.getByText('Passkey Laptop dihapus.')).toBeVisible();
+  expect(asked).toBe(2);
+});
+
 test('an answer that got lost on its way does not get in the way', async ({ page, server }) => {
   await passkeyDevice(page);
   await createAccount(page, server);
@@ -363,33 +392,37 @@ for (const protocol of ['ctap2', 'u2f']) {
 test('a passkey over HTTPS, behind a proxy', async ({ server, browser, contextOptions }) => {
   await server.restart({ BITWIZARD_TRUST_PROXY: '1' });
   const proxy = await secureServer(passOn(server));
-  const secure = { url: `https://localhost:${proxy.port}`, get token() { return server.token; } };
+  const secure = { url: `https://localhost:${proxy.port}` };
   const context = await browser.newContext({ ...contextOptions, ignoreHTTPSErrors: true });
   const page = await context.newPage();
-  const complaints = watch(page, secure);
   await passkeyDevice(page);
-  await createAccount(page, secure);
+  await createAccount(page, server);
   await openAccount(page, PAGE);
-  await makePasskey(page, 'HP');
+  await makePasskey(page, 'Lama');
   const codes = await noteCodes(page);
-  await signOut(page);
-  await submitLogin(page);
-  await toList(page);
-  expect(complaints).toEqual([]);
 
-  // The same name at another port is another address.
-  await visit(page, server);
+  // The same name at another port is another address. (This order, because WebKit only goes
+  // to a name over HTTPS once the server has asked for that, whatever the port.)
+  const complaints = watch(page, secure);
+  await visit(page, secure);
   await submitLogin(page);
   await expect(page.getByText('Passkey-mu dibuat untuk alamat lain')).toBeVisible();
   await page.getByLabel('Kode verifikasi').fill(codes[0]);
   await button(page, 'Lanjutkan').click();
   await toList(page);
   await openAccount(page, PAGE);
-  await expect(item(page, 'HP')).toContainText(`Passkey untuk localhost:${proxy.port}.`);
-  await expect(button(page, 'Tambah passkey')).toBeVisible();
+  await expect(item(page, 'Lama')).toContainText(`Passkey untuk ${new URL(server.url).host}.`);
   await expect(button(page, 'Buat kode')).toHaveCount(0);
-  await button(page, 'Hapus passkey HP').click();
-  await expect(page.getByLabel('Kode verifikasi')).toBeVisible();
+
+  await makePasskey(page, 'HP'); // which takes a code here
+  await page.getByLabel('Kode verifikasi').fill(codes[1]);
+  await button(page, 'Buat passkey').click();
+  await expect(item(page, 'HP')).toBeVisible();
+  await expect(button(page, 'Buat kode')).toBeVisible();
+  await signOut(page);
+  await submitLogin(page);
+  await toList(page);
+  expect(complaints).toEqual([]);
   await context.close();
   proxy.close();
 });
