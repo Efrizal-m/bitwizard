@@ -448,6 +448,36 @@ func TestSignInCodes(t *testing.T) {
 	}
 }
 
+func TestAChangePutsAnEndToWhatWasBegun(t *testing.T) {
+	s, st, _ := newServer(t, false)
+	b := newBrowser(signIn(t, s, st), home)
+	begin := func(second api.SecondFactor) api.AddPasskeyRequest {
+		t.Helper()
+		var ask api.NewPasskeyRequest
+		b.expect(200, "", b.send("POST", "/two-factor/passkeys/new", b.change(second), &ask))
+		_, req := b.made(ask.Challenge, "late")
+		return req
+	}
+
+	// Asked for while there was no second factor, and answered once there is one.
+	late := begin(api.SecondFactor{})
+	b.add("Laptop", api.SecondFactor{})
+	b.expect(409, api.CodePasskeyExpired, b.send("POST", "/two-factor/passkeys", late, nil))
+
+	// What a passkey has led to does not outlive it.
+	thief, _ := b.add("Stolen", b.touch())
+	request := b.asked().Request
+	var made api.SignInCode
+	b.expect(200, "", b.send("POST", "/two-factor/sign-in-code", b.change(b.touch()), &made))
+	late = begin(b.touch())
+	id := b.status().Passkeys[1].ID
+	b.expect(204, "", b.send("POST", "/two-factor/passkeys/remove", api.RemovePasskeyRequest{TwoFactorRequest: b.change(b.touch()), ID: id}, nil))
+	b.expect(401, api.CodeTOTPInvalid, b.login(made.Code))
+	b.expect(401, api.CodePasskeyExpired, b.signIn(api.SecondFactor{Passkey: b.sign(thief, request.Challenge)}))
+	b.expect(409, api.CodePasskeyExpired, b.send("POST", "/two-factor/passkeys", late, nil))
+	b.expect(200, "", b.signIn(api.SecondFactor{Passkey: b.answer(b.asked().Request)}))
+}
+
 func TestWhereAndHowManyPasskeysCanBeAdded(t *testing.T) {
 	s, st, _ := newServer(t, false)
 	b := newBrowser(signIn(t, s, st), home)

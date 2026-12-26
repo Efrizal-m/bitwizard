@@ -5,9 +5,9 @@
 // protected some other way.
 //
 // `bitwizardd disable-2fa` turns two-factor sign-in off for an owner who has lost the
-// authenticator app or the passkeys, and the recovery codes too. It works because whoever can read the
-// server's files is past everything that two-factor sign-in protects; the vault itself
-// stays closed without the master password.
+// authenticator app or the passkeys, and the recovery codes too. It works because whoever
+// can read the server's files is past everything that two-factor sign-in protects; the
+// vault itself stays closed without the master password.
 package main
 
 import (

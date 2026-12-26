@@ -196,8 +196,6 @@ func nextAttachment(lines *bufio.Reader, a store.Attachment) ([]byte, error) {
 	return blob, nil
 }
 
-// checkSnapshot holds a snapshot to the rules that its parts had to meet when they were
-// first stored.
 func checkPasskeys(passkeys []api.SnapshotPasskey) error {
 	seen := map[string]bool{}
 	for _, p := range passkeys {
@@ -213,6 +211,8 @@ func checkPasskeys(passkeys []api.SnapshotPasskey) error {
 	return nil
 }
 
+// checkSnapshot holds a snapshot to the rules that its parts had to meet when they were
+// first stored.
 func checkSnapshot(snap *api.Snapshot) error {
 	if !snap.Readable() {
 		return fmt.Errorf("it has version %d, which this server cannot read", snap.Version)

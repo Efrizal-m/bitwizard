@@ -70,6 +70,12 @@ func (q *requests) take(challenge, purpose string) bool {
 	return ok && r.purpose == purpose && r.until.After(q.now())
 }
 
+func (q *requests) forget() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	clear(q.open)
+}
+
 // signInCode is the last api.SignInCode, for as long as it is good.
 type signInCode struct {
 	mu     sync.Mutex
@@ -95,6 +101,12 @@ func (c *signInCode) take(userID, digits string) bool {
 	}
 	c.digits = ""
 	return true
+}
+
+func (c *signInCode) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.digits = ""
 }
 
 // origin returns the address of the page that has sent a request, which must not be a GET.

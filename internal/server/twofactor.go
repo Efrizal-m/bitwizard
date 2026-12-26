@@ -184,8 +184,17 @@ func (s *Server) prove(w http.ResponseWriter, r *http.Request, a authed, f facto
 	return true
 }
 
+// startOver puts an end to whatever was begun with the factors as they were before a change. A
+// code made with a passkey must not outlive it, and a passkey that was asked for while there
+// was no second factor must not get in once there is one.
+func (s *Server) startOver() {
+	s.asked.forget()
+	s.code.forget()
+}
+
 // added ends a request that has added a factor. The first one comes with recovery codes.
 func (s *Server) added(w http.ResponseWriter, r *http.Request, a authed, first bool, codes []string, event, name string) {
+	s.startOver()
 	if first {
 		event = "two_factor_enabled"
 	} else {
@@ -201,6 +210,7 @@ func (s *Server) removed(w http.ResponseWriter, r *http.Request, a authed, left 
 		s.internal(w, r, err)
 		return
 	}
+	s.startOver()
 	if !left {
 		event = "two_factor_disabled"
 	}
