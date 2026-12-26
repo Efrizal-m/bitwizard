@@ -33,11 +33,13 @@ export function field(label, props = {}, { hint, tag = 'input' } = {}) {
 const dateTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
 const dateOnly = new Intl.DateTimeFormat('id-ID', { dateStyle: 'long' });
 const dayOnly = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' });
+const clockOnly = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' });
 const recent = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 export const formatTime = (ms) => dateTime.format(new Date(ms));
 export const formatDate = (ms) => dateOnly.format(new Date(ms));
 export const formatDay = (ms) => dayOnly.format(new Date(ms));
+export const formatClock = (ms) => clockOnly.format(new Date(ms));
 export const formatRecent = (ms) => recent.format(new Date(ms));
 
 export function formatSize(bytes) {

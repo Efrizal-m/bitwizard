@@ -1,6 +1,6 @@
 // Two-factor sign-in: passkeys and an authenticator app, and the recovery codes for the day
 // when neither is at hand.
-import { h, field, formatDay, formatTime } from './dom.js';
+import { h, field, formatClock, formatDay, formatTime } from './dom.js';
 import { codeField, form, passwordField } from './forms.js';
 import { WRONG_CODE } from './messages.js';
 import { createPasskey, passkeysWork, usePasskey } from './passkeys.js';
@@ -45,7 +45,7 @@ function secondFactor(app, status, password, { codes = true } = {}) {
   if (!status.enabled) return { rows: [], extra: [], get: async () => ({}) };
   const here = worksHere(status);
   const code = codeField('Kode verifikasi', { hint: status.app ? 'Dari aplikasi autentikator, atau salah satu kode pemulihan.'
-    : 'Salah satu kode pemulihan, atau kode yang kamu buat di perangkat lain di halaman ini.' });
+    : 'Salah satu kode pemulihan, atau kode yang kamu buat di halaman ini di perangkat lain.' });
   code.input.removeAttribute('inputmode'); // recovery codes have letters
   const place = h('div', { hidden: here }, here ? [] : code.row);
   const other = button('Pakai kode', () => {
@@ -79,7 +79,7 @@ function confirmStep(app, page, status, { title, intro, fields = [], submit, wor
 // ---- adding ----
 
 function addPasskey(app, page, status) {
-  const name = field('Nama', { required: true, maxlength: 60, value: app.device }, { hint: 'Supaya kamu tahu nanti yang mana ini.' });
+  const name = field('Nama', { required: true, maxlength: 60, value: app.device }, { hint: 'Supaya nanti kamu tahu ini passkey yang mana.' });
   let request = null; // stays good for a while if the browser's question was dismissed
   confirmStep(app, page, status, {
     title: 'Buat passkey',
@@ -199,7 +199,7 @@ function whenOn(app, page, status) {
           const { code, expires_at: until } = await app.call('signInCode', await proof());
           turnTo(app, page, 'Kode untuk masuk di tempat lain',
             h('p', { class: 'usercode' }, h('strong', { class: 'code', translate: 'no' }, code)),
-            h('p', {}, `Berlaku untuk satu kali masuk, sampai ${formatTime(until)}.`),
+            h('p', {}, `Berlaku untuk satu kali masuk, sampai pukul ${formatClock(until)}.`),
             h('p', { class: 'warning' }, 'Hanya untuk kamu sendiri. BitWizard tidak pernah meminta kode ini lewat telepon atau pesan.'),
             h('div', { class: 'actions' }, button('Selesai', () => app.reroute(), 'solid')));
         },
@@ -216,15 +216,15 @@ function whenOn(app, page, status) {
         async action(proof) {
           recoveryCodes(app, page, await app.call('newRecoveryCodes', await proof()));
         },
-      })),
-      button('Matikan', step({
-        title: 'Matikan verifikasi dua langkah?', intro: 'Semua passkey dan aplikasi autentikator dilepas. Setelah itu, siapa pun yang tahu master password-mu bisa masuk.',
-        submit: 'Matikan', working: 'Mematikan\u2026', danger: true,
-        async action(proof) {
-          await app.call('disableTwoFactor', await proof());
-          done('Verifikasi dua langkah dimatikan.');
-        },
-      }), 'plain danger', 'Matikan verifikasi dua langkah')));
+      }))),
+    h('div', { class: 'actions' }, button('Matikan verifikasi dua langkah', step({
+      title: 'Matikan verifikasi dua langkah?', intro: 'Semua passkey dan aplikasi autentikator dilepas. Setelah itu, siapa pun yang tahu master password-mu bisa masuk.',
+      submit: 'Matikan', working: 'Mematikan\u2026', danger: true,
+      async action(proof) {
+        await app.call('disableTwoFactor', await proof());
+        done('Verifikasi dua langkah dimatikan.');
+      },
+    }), 'plain danger')));
 }
 
 export async function twoFactorPage(app) {
