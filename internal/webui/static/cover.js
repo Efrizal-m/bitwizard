@@ -2,11 +2,12 @@
 import { h, busy, field, formatTime } from './dom.js';
 import { codeField, fileField, form, insistSame, passwordField, textField } from './forms.js';
 import { WRONG_CODE } from './messages.js';
-import { passkeysWork, usePasskey } from './passkeys.js';
+import { passkeysWork, stopAsking, usePasskey } from './passkeys.js';
 
 const icon = new URL('./icon.svg', import.meta.url).href;
 
 function cover(app, content) {
+  stopAsking();
   app.root.replaceChildren(
     h('main', { class: 'cover' },
       h('section', { class: 'plate' },

@@ -61,10 +61,10 @@ test('a passkey as the second step, from the first one to the last', async ({ pa
   await openAccount(page, PAGE);
 
   // The browser's question can be dismissed, and then asked again without starting over.
-  await device.dismiss(true);
+  await device.user('refuses');
   await makePasskey(page, 'Laptop Budi');
   await expect(page.getByRole('alert')).toContainText('Passkey belum dibuat');
-  await device.dismiss(false);
+  await device.user('agrees');
   await button(page, 'Buat passkey').click();
   const codes = await noteCodes(page);
   expect(await device.count()).toBe(1);
@@ -86,7 +86,7 @@ test('a passkey as the second step, from the first one to the last', async ({ pa
 
   // Whoever says no can try again, or use a code.
   await signOut(page);
-  await device.dismiss(true);
+  await device.user('refuses');
   await submitLogin(page);
   await expect(page.getByRole('alert')).toContainText('Passkey belum dipakai');
   await button(page, 'Pakai passkey').click();
@@ -95,17 +95,17 @@ test('a passkey as the second step, from the first one to the last', async ({ pa
   await page.getByLabel('Kode verifikasi').fill('123456');
   await button(page, 'Lanjutkan').click();
   await expect(page.getByRole('alert')).toContainText('Kode salah, sudah pernah dipakai');
-  await device.dismiss(false);
+  await device.user('agrees');
   await button(page, 'Pakai passkey').click();
   await toList(page);
   await signOut(page);
-  await device.dismiss(true);
+  await device.user('refuses');
   await submitLogin(page);
   await button(page, 'Pakai kode').click();
   await page.getByLabel('Kode verifikasi').fill(codes[0]);
   await button(page, 'Lanjutkan').click();
   await expect(page.getByText('Tersisa 7.')).toBeVisible();
-  await device.dismiss(false);
+  await device.user('agrees');
 
   // A code from here lets the command line in, which has no passkeys.
   const login = ['login', '--server', server.url, '--email', email];
@@ -185,7 +185,11 @@ test('an authenticator app next to a passkey', async ({ page, server }) => {
   await makePasskey(page, 'Laptop'); // it takes a code, as there is no passkey yet
   await expect(page.getByRole('heading', { name: 'Buat passkey' })).toBeVisible();
   await page.getByLabel('Kode verifikasi').fill(codes[0]);
+  await device.user('refuses');
   await button(page, 'Buat passkey').click();
+  await expect(page.getByRole('alert')).toContainText('Passkey belum dibuat');
+  await device.user('agrees');
+  await button(page, 'Buat passkey').click(); // the same code would not do for another request
   await expect(item(page, 'Laptop')).toBeVisible();
   await expect(page.getByText('Tersisa 7 kode pemulihan.')).toBeVisible();
 
@@ -194,13 +198,13 @@ test('an authenticator app next to a passkey', async ({ page, server }) => {
   await submitLogin(page);
   await toList(page);
   await signOut(page);
-  await device.dismiss(true);
+  await device.user('refuses');
   await submitLogin(page);
   await button(page, 'Pakai kode').click();
   await page.getByLabel('Kode verifikasi').fill(totp(key, 1));
   await button(page, 'Lanjutkan').click();
   await toList(page);
-  await device.dismiss(false);
+  await device.user('agrees');
 
   // The app goes, comes back, and everything goes.
   await openAccount(page, PAGE);
@@ -259,10 +263,10 @@ test('a request that has waited too long is asked for again', async ({ page, ser
   await makePasskey(page, 'Laptop');
   await noteCodes(page);
   await signOut(page);
-  await device.dismiss(true);
+  await device.user('refuses');
   await submitLogin(page);
   await expect(page.getByRole('alert')).toContainText('Passkey belum dipakai');
-  await device.dismiss(false);
+  await device.user('agrees');
   let asked = 0;
   page.on('request', (request) => { if (request.url().endsWith('/auth/login')) asked++; });
   await page.clock.fastForward('04:30');
@@ -270,6 +274,90 @@ test('a request that has waited too long is asked for again', async ({ page, ser
   await toList(page);
   expect(asked).toBe(2); // once for the new request, and once with the answer
 });
+
+test('an answer that got lost on its way does not get in the way', async ({ page, server }) => {
+  await passkeyDevice(page);
+  await createAccount(page, server);
+  await openAccount(page, PAGE);
+  await makePasskey(page, 'Laptop');
+  await noteCodes(page);
+  await signOut(page);
+  let lose = true;
+  await page.route('**/auth/login', async (route) => {
+    if (!lose || !route.request().postDataJSON().passkey) {
+      await route.continue();
+      return;
+    }
+    lose = false;
+    await route.fetch(); // it does arrive, and only the reply is lost
+    await route.abort();
+  });
+  await submitLogin(page);
+  await expect(page.getByRole('alert')).toContainText('Server tidak bisa dihubungi');
+  await button(page, 'Pakai passkey').click();
+  await toList(page);
+});
+
+test('the browser stops asking when the user goes another way', async ({ page, server }) => {
+  const device = await passkeyDevice(page);
+  await createAccount(page, server);
+  await openAccount(page, PAGE);
+  await makePasskey(page, 'Laptop');
+  const codes = await noteCodes(page);
+  await signOut(page);
+
+  await device.user('waits');
+  await submitLogin(page);
+  await expect.poll(device.open).toBe(1);
+  await button(page, 'Pakai kode').click();
+  expect(await device.open()).toBe(0);
+  await button(page, 'Pakai passkey').click();
+  await expect.poll(device.open).toBe(1);
+  await button(page, 'Batal').click();
+  expect(await device.open()).toBe(0);
+  await submitLogin(page);
+  await button(page, 'Pakai kode').click();
+  await page.getByLabel('Kode verifikasi').fill(codes[0]);
+  await button(page, 'Lanjutkan').click();
+  await expect(page.getByText('Tersisa 7.')).toBeVisible();
+
+  await openAccount(page, PAGE);
+  const remove = async () => {
+    await button(page, 'Hapus passkey Laptop').click();
+    await page.getByLabel('Master password').fill(master);
+    await button(page, 'Hapus').click();
+    await expect.poll(device.open).toBe(1);
+  };
+  await remove();
+  await button(page, 'Batal').click();
+  await expect(item(page, 'Laptop')).toBeVisible();
+  expect(await device.open()).toBe(0);
+  await remove();
+  await button(page, 'Pakai kode').click();
+  expect(await device.open()).toBe(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByLabel('Kode verifikasi').fill(codes[1]);
+  await button(page, 'Hapus').click();
+  await expect(page.getByText('Passkey Laptop dihapus.')).toBeVisible();
+});
+
+// These have no fingerprint reader, do not remember whom their passkeys belong to, and count.
+for (const protocol of ['ctap2', 'u2f']) {
+  test(`a simple security key, ${protocol}`, async ({ page, server, browserName }) => {
+    test.skip(browserName !== 'chromium', 'only Chromium can pretend to have one');
+    await passkeyDevice(page, { protocol, transport: 'usb', hasResidentKey: false, hasUserVerification: false });
+    await createAccount(page, server);
+    await openAccount(page, PAGE);
+    await makePasskey(page, 'Kunci USB');
+    await noteCodes(page);
+    for (let i = 0; i < 2; i++) {
+      await signOut(page);
+      await submitLogin(page);
+      await toList(page);
+    }
+    await signInCode(page);
+  });
+}
 
 // This is how it is going to be used, through Tailscale Serve.
 test('a passkey over HTTPS, behind a proxy', async ({ server, browser, contextOptions }) => {
@@ -283,11 +371,25 @@ test('a passkey over HTTPS, behind a proxy', async ({ server, browser, contextOp
   await createAccount(page, secure);
   await openAccount(page, PAGE);
   await makePasskey(page, 'HP');
-  await noteCodes(page);
+  const codes = await noteCodes(page);
   await signOut(page);
   await submitLogin(page);
   await toList(page);
   expect(complaints).toEqual([]);
+
+  // The same name at another port is another address.
+  await visit(page, server);
+  await submitLogin(page);
+  await expect(page.getByText('Passkey-mu dibuat untuk alamat lain')).toBeVisible();
+  await page.getByLabel('Kode verifikasi').fill(codes[0]);
+  await button(page, 'Lanjutkan').click();
+  await toList(page);
+  await openAccount(page, PAGE);
+  await expect(item(page, 'HP')).toContainText(`Passkey untuk localhost:${proxy.port}.`);
+  await expect(button(page, 'Tambah passkey')).toBeVisible();
+  await expect(button(page, 'Buat kode')).toHaveCount(0);
+  await button(page, 'Hapus passkey HP').click();
+  await expect(page.getByLabel('Kode verifikasi')).toBeVisible();
   await context.close();
   proxy.close();
 });

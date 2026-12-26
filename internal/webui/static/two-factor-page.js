@@ -3,7 +3,7 @@
 import { h, field, formatClock, formatDay, formatTime } from './dom.js';
 import { codeField, form, passwordField } from './forms.js';
 import { WRONG_CODE } from './messages.js';
-import { createPasskey, passkeysWork, usePasskey } from './passkeys.js';
+import { createPasskey, passkeysWork, stopAsking, usePasskey } from './passkeys.js';
 import { qrCode } from './qr-code.js';
 import { copyButton } from './secrets.js';
 
@@ -52,6 +52,7 @@ function secondFactor(app, status, password, { codes = true } = {}) {
     place.hidden = !place.hidden;
     place.replaceChildren(...(place.hidden ? [] : [code.row])); // a field that is not there cannot be missing
     other.textContent = place.hidden ? 'Pakai kode' : 'Pakai passkey';
+    stopAsking();
     if (!place.hidden) code.input.focus();
   });
   return {

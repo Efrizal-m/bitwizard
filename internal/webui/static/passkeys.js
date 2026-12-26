@@ -13,18 +13,24 @@ const descriptors = (passkeys) => passkeys.map(({ id, transports }) => ({ type: 
 // whether there is no such passkey on any device at hand.
 const dismissed = { create: 'passkey_not_made', get: 'passkey_not_used' };
 const reasons = {
-  AbortError: 'reset', // the page has asked for something else in the meantime
+  AbortError: 'reset', // see stopAsking
   InvalidStateError: 'passkey_twice',
   SecurityError: 'passkey_address',
 };
 
-let pending = null; // browsers only deal with one request at a time
+let question = null; // the last one that was put to the browser
+
+/** Takes the browser's question back if it is still open, because the user goes another way. */
+export function stopAsking() {
+  question?.abort();
+  question = null;
+}
 
 async function ask(method, publicKey) {
-  pending?.abort();
-  pending = new AbortController();
+  stopAsking(); // browsers only deal with one at a time
+  question = new AbortController();
   try {
-    return await navigator.credentials[method]({ publicKey: { ...publicKey, timeout: PATIENCE }, signal: pending.signal });
+    return await navigator.credentials[method]({ publicKey: { ...publicKey, timeout: PATIENCE }, signal: question.signal });
   } catch (err) {
     const code = err.name === 'NotAllowedError' ? dismissed[method] : reasons[err.name];
     throw new VaultError({ code: code ?? 'passkey_failed', message: `${err.name}: ${err.message}` });
