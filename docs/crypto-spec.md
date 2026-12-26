@@ -201,6 +201,7 @@ Passkey mengikuti [Web Authentication Level 3](https://www.w3.org/TR/webauthn-3/
   perangkat (attestation) tidak diminta dan tidak diperiksa.
 - Kode untuk masuk di tempat lain terdiri dari delapan angka acak. Membuatnya butuh master password dan passkey, bukan
   kode lain. Ia hanya ada di memori server, berlaku lima menit, dan sekali pakai.
+- Setiap kali langkah kedua ditambah atau dihapus, kode itu dan semua permintaan yang belum dijawab langsung hangus.
 
 Backup memuat passkey bersama setelan lainnya. Versi isi backup (`version`) lalu menjadi 2, supaya program lama yang
 belum mengenal passkey menolaknya, dan tidak memulihkan akun tanpa langkah keduanya. Tanpa passkey, versinya tetap 1.
