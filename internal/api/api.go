@@ -24,6 +24,9 @@ const (
 	MaxAttachmentTotal = 52_000_000
 	// MaxItemAttachments is how many attachments one item may have.
 	MaxItemAttachments = 100
+	// MaxPasskeys is how many passkeys an account may have. Some security keys cannot tell
+	// which of them is theirs if they are asked about more than eight.
+	MaxPasskeys = 8
 )
 
 // Error codes returned in Error.Code.
@@ -44,12 +47,18 @@ const (
 	CodeAttachmentsFull   = "attachments_full"   // no room left for another attachment
 	CodeAttachmentMissing = "attachment_missing" // an item was to have an attachment that is not there
 
-	// The master password was right, but the account also wants a two-factor code.
+	// The master password was right, but the account also wants a second factor. Error.Factors
+	// tells which.
 	CodeTOTPRequired = "totp_required"
 	// The two-factor code or recovery code was wrong or used before.
 	CodeTOTPInvalid = "totp_invalid"
-	// Two-factor sign-in is already on, or not on, as the request assumed.
+	// The account's second factors are not what the request assumed.
 	CodeTOTPState = "totp_state"
+
+	CodePasskeyAddress = "passkey_address" // passkeys do not work at the address of this page
+	CodePasskeyExpired = "passkey_expired" // the passkey was not asked for, or too long ago
+	CodePasskeyInvalid = "passkey_invalid" // not the right passkey, or not the right answer
+	CodePasskeyLimit   = "passkey_limit"   // MaxPasskeys has been reached
 
 	// What can go wrong with backups. These also appear in BackupStatus.Problem.
 	CodeBackupNoKey      = "backup_no_key"      // no client has supplied the backup key yet
@@ -86,6 +95,8 @@ type Error struct {
 	Item *Item `json:"item,omitempty"`
 	// RetryAfter is the number of seconds to wait, set when rate limited.
 	RetryAfter int `json:"retry_after,omitempty"`
+	// Factors is set with CodeTOTPRequired.
+	Factors *Factors `json:"factors,omitempty"`
 }
 
 // Status describes a server before login.
@@ -124,9 +135,27 @@ type LoginRequest struct {
 	// Web asks for a browser session: the token is set as an HttpOnly cookie and left
 	// out of the response, so page scripts never see it.
 	Web bool `json:"web,omitempty"`
-	// Code is a two-factor code or a recovery code. Clients leave it out at first; the
-	// server answers CodeTOTPRequired if the account needs one.
+	// Clients leave this out at first. The server answers CodeTOTPRequired if the account
+	// needs it.
+	SecondFactor
+}
+
+// SecondFactor shows, next to the master password, that it is the owner who asks.
+type SecondFactor struct {
+	// Code is from the authenticator app, or a recovery code, or a SignInCode.
 	Code string `json:"code,omitempty"`
+	// Passkey answers a PasskeyRequest.
+	Passkey *PasskeyAnswer `json:"passkey,omitempty"`
+}
+
+// Factors tells what can be the second factor of an account.
+type Factors struct {
+	// App means that there is an authenticator app.
+	App bool `json:"app"`
+	// Passkeys means that there are passkeys, though they may be for another address.
+	Passkeys bool `json:"passkeys"`
+	// Request is for the web vault, if one of the passkeys is for its address.
+	Request *PasskeyRequest `json:"request,omitempty"`
 }
 
 type LoginResponse struct {
@@ -231,30 +260,101 @@ type BackupKeyRequest struct {
 	BackupKey []byte `json:"backup_key"`
 }
 
-// TwoFactorStatus says whether two-factor sign-in is on.
+// TwoFactorStatus describes two-factor sign-in, which is on as long as there is a second
+// factor: an authenticator app, a passkey, or several of them.
 type TwoFactorStatus struct {
-	Enabled           bool `json:"enabled"`
-	RecoveryCodesLeft int  `json:"recovery_codes_left"`
+	Enabled           bool      `json:"enabled"`
+	RecoveryCodesLeft int       `json:"recovery_codes_left"`
+	App               bool      `json:"app"`
+	Passkeys          []Passkey `json:"passkeys"`
 }
 
-// EnableTwoFactorRequest turns two-factor sign-in on. The client makes up the secret and
-// proves with a code that the user's authenticator app has it.
+// Passkey describes a passkey. It only works on pages of its origin.
+type Passkey struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Origin    string `json:"origin"`
+	CreatedAt int64  `json:"created_at"`
+	// UsedAt is when it was last used, zero if it never was.
+	UsedAt int64 `json:"used_at,omitempty"`
+}
+
+// EnableTwoFactorRequest adds an authenticator app. The client makes up the secret and
+// proves with a code that the app has it.
 type EnableTwoFactorRequest struct {
 	AuthKey []byte `json:"auth_key"`
 	Secret  []byte `json:"secret"`
 	Code    string `json:"code"`
+	// Proof is needed if there is a second factor already.
+	Proof SecondFactor `json:"proof,omitzero"`
 }
 
-// TwoFactorRequest turns two-factor sign-in off or replaces the recovery codes. Code is
-// a two-factor code or a recovery code.
+// TwoFactorRequest changes something about two-factor sign-in. That takes a second factor
+// too, unless there is none yet.
 type TwoFactorRequest struct {
 	AuthKey []byte `json:"auth_key"`
-	Code    string `json:"code"`
+	SecondFactor
 }
 
 // RecoveryCodes is the only time the server hands these out; it keeps just their hashes.
+// Codes is empty in the answer to a new factor if there were others before, because then the
+// codes stay the same.
 type RecoveryCodes struct {
 	Codes []string `json:"codes"`
+}
+
+// Passkeys are dealt with by the browser, through the functions navigator.credentials.create
+// and navigator.credentials.get. The messages below hold what a page passes on to them and
+// what it gets back.
+
+// PasskeyRef is what a browser needs to find a passkey.
+type PasskeyRef struct {
+	ID         []byte   `json:"id"`
+	Transports []string `json:"transports,omitempty"`
+}
+
+// PasskeyRequest asks for an answer from one of these passkeys. It is good for one answer
+// within a few minutes.
+type PasskeyRequest struct {
+	Challenge []byte       `json:"challenge"`
+	Passkeys  []PasskeyRef `json:"passkeys"`
+}
+
+type PasskeyAnswer struct {
+	ID                []byte `json:"id"`
+	ClientData        []byte `json:"client_data"`
+	AuthenticatorData []byte `json:"authenticator_data"`
+	Signature         []byte `json:"signature"`
+}
+
+// NewPasskeyRequest asks for a new passkey. It is good for one within a few minutes.
+type NewPasskeyRequest struct {
+	Challenge  []byte `json:"challenge"`
+	Algorithms []int  `json:"algorithms"`
+	UserID     []byte `json:"user_id"`
+	UserName   string `json:"user_name"`
+	// Exclude lists the passkeys that are there. No device needs two.
+	Exclude []PasskeyRef `json:"exclude"`
+}
+
+// AddPasskeyRequest registers the passkey that a NewPasskeyRequest has led to.
+type AddPasskeyRequest struct {
+	Name        string   `json:"name"`
+	ClientData  []byte   `json:"client_data"`
+	Attestation []byte   `json:"attestation"`
+	Transports  []string `json:"transports"`
+}
+
+type RemovePasskeyRequest struct {
+	TwoFactorRequest
+	ID string `json:"id"`
+}
+
+// SignInCode takes the place of a passkey for one sign-in, where none can be used: on another
+// device, in the browser extension, or on the command line. Making one takes a passkey.
+type SignInCode struct {
+	Code      string `json:"code"`
+	ExpiresAt int64  `json:"expires_at"`
 }
 
 // ExportedRequest records an export in the audit log. Exports are made by the client, so
@@ -434,8 +534,26 @@ type BackupFile struct {
 	Content string `json:"content"`
 }
 
-// SnapshotVersion is the version of the Snapshot layout this program writes.
-const SnapshotVersion = 1
+// The versions of the Snapshot layout. A program that knows nothing of passkeys must not take
+// a snapshot with some for complete, because the account could end up without a second factor.
+const (
+	snapshotVersion         = 1
+	snapshotVersionPasskeys = 2
+)
+
+// Finish gives a snapshot the lowest version that can hold what is in it, so that programs that
+// are not up to date can read most of them.
+func (s *Snapshot) Finish() {
+	s.Version = snapshotVersion
+	if tf := s.Account.TwoFactor; tf != nil && len(tf.Passkeys) > 0 {
+		s.Version = snapshotVersionPasskeys
+	}
+}
+
+// Readable reports whether this program knows the version of a snapshot.
+func (s *Snapshot) Readable() bool {
+	return s.Version >= snapshotVersion && s.Version <= snapshotVersionPasskeys
+}
 
 // Snapshot is the content of a backup: everything another server needs to take over. The
 // vault in it is ciphertext, as in the database. The other parts are secrets of the
@@ -475,9 +593,23 @@ type SnapshotAccount struct {
 }
 
 type SnapshotTwoFactor struct {
-	Secret        []byte                 `json:"secret"`
+	// Secret is that of the authenticator app, if there is one.
+	Secret        []byte                 `json:"secret,omitempty"`
 	LastStep      int64                  `json:"last_step"`
 	RecoveryCodes []SnapshotRecoveryCode `json:"recovery_codes"`
+	Passkeys      []SnapshotPasskey      `json:"passkeys,omitempty"`
+}
+
+type SnapshotPasskey struct {
+	ID           string   `json:"id"`
+	CredentialID []byte   `json:"credential_id"`
+	PublicKey    []byte   `json:"public_key"`
+	Origin       string   `json:"origin"`
+	Transports   []string `json:"transports,omitempty"`
+	Name         string   `json:"name"`
+	SignCount    int64    `json:"sign_count"`
+	CreatedAt    int64    `json:"created_at"`
+	UsedAt       *int64   `json:"used_at,omitempty"`
 }
 
 type SnapshotRecoveryCode struct {

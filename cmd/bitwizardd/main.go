@@ -4,10 +4,10 @@
 // non-loopback address without TLS it refuses to run unless told the link is
 // protected some other way.
 //
-// `bitwizardd disable-2fa` turns two-factor sign-in off for an owner who has lost both
-// the authenticator app and the recovery codes. It works because whoever can read the
-// server's files is past everything that two-factor sign-in protects; the vault itself
-// stays closed without the master password.
+// `bitwizardd disable-2fa` turns two-factor sign-in off for an owner who has lost the
+// authenticator app or the passkeys, and the recovery codes too. It works because whoever
+// can read the server's files is past everything that two-factor sign-in protects; the
+// vault itself stays closed without the master password.
 package main
 
 import (
@@ -85,12 +85,16 @@ func disableTwoFactor() error {
 	if err != nil {
 		return err
 	}
-	if user.TOTPSecret == nil {
+	passkeys, err := st.Passkeys(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	if user.TOTPSecret == nil && len(passkeys) == 0 {
 		fmt.Printf("Two-factor sign-in is not on for %s.\n", user.Email)
 		return nil
 	}
 	now := time.Now().UnixMilli()
-	if err := st.DisableTOTP(ctx, user.ID, now); err != nil {
+	if err := st.DisableTwoFactor(ctx, user.ID, now); err != nil {
 		return err
 	}
 	e := store.AuditEvent{UserID: user.ID, Type: "two_factor_disabled", At: now, IP: "server", UserAgent: "bitwizardd", Detail: "disable-2fa"}

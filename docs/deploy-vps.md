@@ -144,8 +144,8 @@ systemctl start bitwizard
 
 ## HP dan kode pemulihan sama-sama hilang
 
-Verifikasi dua langkah bisa dimatikan dari server oleh orang yang punya akses root. Vault tetap terkunci
-dengan master password.
+Verifikasi dua langkah bisa dimatikan dari server oleh orang yang punya akses root. Semua passkey dan aplikasi
+autentikator dilepas. Vault tetap terkunci dengan master password.
 
 ```sh
 runuser -u bitwizard -- bitwizardd disable-2fa --data-dir /var/lib/bitwizard

@@ -904,7 +904,7 @@ func TestChannelsMoveToAnotherServer(t *testing.T) {
 	}
 }
 
-func TestDeviceNamesCannotCarryLinks(t *testing.T) {
+func TestNamesCannotCarryLinks(t *testing.T) {
 	for in, want := range map[string]string{
 		"Firefox di Windows":                  "Firefox di Windows",
 		"laptop-budi.local":                   "laptop-budi local",
@@ -921,6 +921,13 @@ func TestDeviceNamesCannotCarryLinks(t *testing.T) {
 			t.Errorf("harmless(%q) = %q, want %q", in, got, want)
 		}
 	}
+	// Both names are up to whoever is signed in: that of the device, and that of a passkey.
+	for _, typ := range []string{"login_success", "passkey_added", "passkey_removed"} {
+		e := Event{Device: "https://a.example", AuditEvent: store.AuditEvent{Type: typ, IP: "::1", Detail: "buka https://b.example"}}
+		if text := compose(e, time.UTC).plain(); strings.Contains(text, "://") || strings.Contains(text, ".example") || !strings.Contains(text, "buka https b example") {
+			t.Errorf("%s: %q", typ, text)
+		}
+	}
 	if got := address("127.0.0.1"); !strings.Contains(got, "terowongan SSH") {
 		t.Errorf("address = %q", got)
 	}
@@ -931,7 +938,7 @@ func TestEveryMessageReadsWell(t *testing.T) {
 	b := newBench(t, nil)
 	// All that the server writes to its audit log.
 	silent := []string{"account_created", "logout", "session_revoked", "items_imported", "backup_downloaded", "drive_connecting",
-		"login_failed", "two_factor_failed", "confirmation_failed", "notify_connected", "notify_disconnected"}
+		"login_failed", "two_factor_failed", "confirmation_failed", "notify_connected", "notify_disconnected", "sign_in_code_created", "sign_in_code_used"}
 	for _, typ := range silent {
 		if compose(b.event(typ, ""), zone) != nil {
 			t.Errorf("%s causes a message of its own", typ)
@@ -939,7 +946,7 @@ func TestEveryMessageReadsWell(t *testing.T) {
 	}
 	var all []message
 	for _, typ := range []string{"login_success", "recovery_code_used", "password_changed", "two_factor_enabled", "two_factor_disabled",
-		"recovery_codes_replaced", "all_sessions_revoked", "vault_exported", "drive_disconnected", "recovered_from_backup"} {
+		"passkey_added", "passkey_removed", "authenticator_added", "authenticator_removed", "recovery_codes_replaced", "all_sessions_revoked", "vault_exported", "drive_disconnected", "recovered_from_backup"} {
 		m := compose(b.event(typ, "encrypted"), zone)
 		if m == nil {
 			t.Errorf("%s causes no message", typ)

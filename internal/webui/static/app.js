@@ -13,6 +13,7 @@ import { generatorPage } from './generator.js';
 import { accountPage, devicesPage, passwordPage } from './account-page.js';
 import { healthPage } from './health.js';
 import { twoFactorPage } from './two-factor-page.js';
+import { stopAsking } from './passkeys.js';
 import { backupPage } from './backup-page.js';
 import { notifyPage } from './notify-page.js';
 import { exportPage, importPage } from './transfer-page.js';
@@ -167,7 +168,7 @@ const app = {
 
   /** Tells how many recovery codes are left after one was used to sign in. */
   async warnAboutRecoveryCodes(code) {
-    if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) return; // a code from the authenticator app
+    if (/^[\d\s]+$/.test(code)) return; // from the authenticator app, or made with a passkey
     const { recovery_codes_left: left } = await app.call('twoFactor');
     app.notify(`Kode pemulihan itu sekarang tidak berlaku lagi. Tersisa ${left}.`);
   },
@@ -502,6 +503,7 @@ async function showRoute() {
     content = h('div', { class: 'blank' }, h('p', {}, explain(err)), h('a', { class: 'plain', href: '#/' }, 'Ke daftar'));
   }
   if (mine !== ticket || !leaf) return; // the user has already moved on
+  stopAsking();
   failed = Boolean(problem);
   app.route = route;
   app.dirty = false;

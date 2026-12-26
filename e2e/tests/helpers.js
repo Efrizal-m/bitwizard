@@ -251,6 +251,47 @@ export async function openAccount(page, part) {
   await expect(page.getByRole('link', { name: 'Kembali ke akun' })).toBeVisible();
 }
 
+/**
+ * Gives the browser a device that keeps passkeys. Chromium has one for tests, with all of its
+ * own rules around it. In the others, which have none, Playwright answers in their place.
+ * user('refuses') makes the user say no from now on, and user('waits') leaves the browser's
+ * questions open, until user('agrees') or until the page is loaded again. open says how many
+ * questions there are that the page has not taken back.
+ */
+export async function passkeyDevice(page, options) {
+  const context = page.context();
+  const device = {
+    user: (does) => page.evaluate((now) => {
+      const { credentials } = navigator;
+      globalThis.answers ??= { create: credentials.create, get: credentials.get };
+      globalThis.questions ??= new Set();
+      const instead = {
+        refuses: () => Promise.reject(new DOMException('The user said no.', 'NotAllowedError')),
+        waits: ({ signal }) => new Promise((_, reject) => {
+          globalThis.questions.add(signal);
+          signal.addEventListener('abort', () => {
+            globalThis.questions.delete(signal);
+            reject(signal.reason);
+          });
+        }),
+      }[now];
+      for (const [method, answer] of Object.entries(globalThis.answers)) credentials[method] = instead ?? answer;
+    }, does),
+    open: () => page.evaluate(() => globalThis.questions.size),
+  };
+  if (test.info().project.use.defaultBrowserType !== 'chromium' && !test.info().project.name.startsWith('extension')) {
+    await context.addInitScript(() => { globalThis.PublicKeyCredential ??= class {}; }); // WebKit has no passkeys at all on Linux
+    await context.credentials.install();
+    return { ...device, count: async () => (await context.credentials.get()).length };
+  }
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, ...options },
+  });
+  return { ...device, count: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length };
+}
+
 const unsquared = (squares) => squares.innerText().then((text) => text.replace(/\s/g, ''));
 
 /**
@@ -294,10 +335,10 @@ export async function formerPasswords(page) {
   return Promise.all((await past.locator('.squares').all()).map(unsquared));
 }
 
-/** Turns two-factor sign-in on and returns the key and the recovery codes. */
+/** Turns two-factor sign-in on with an app, and returns the key and the recovery codes. */
 export async function enableTwoFactor(page) {
   await openAccount(page, 'Verifikasi dua langkah');
-  await page.getByRole('button', { name: 'Aktifkan' }).click();
+  await page.getByRole('button', { name: 'Pasang aplikasi autentikator' }).click();
   await expect(page.getByRole('img', { name: 'Kode QR' })).toBeVisible();
   const key = await page.locator('.key').innerText();
   await page.getByLabel('Master password').fill(master);

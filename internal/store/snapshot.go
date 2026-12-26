@@ -22,6 +22,7 @@ type Snapshot struct {
 	User          User
 	Items         []Item
 	RecoveryCodes []RecoveryCode
+	Passkeys      []Passkey
 	Audit         []AuditEvent // oldest first
 	// Attachments are those that an item has. AttachmentBlob has their contents.
 	Attachments []Attachment
@@ -71,6 +72,9 @@ func (s *Store) Snapshot(ctx context.Context) (*Snapshot, error) {
 		out.RecoveryCodes = append(out.RecoveryCodes, c)
 	}
 	if err := codes.Err(); err != nil {
+		return nil, err
+	}
+	if out.Passkeys, err = passkeys(ctx, tx, user.ID); err != nil {
 		return nil, err
 	}
 
@@ -127,6 +131,11 @@ func (s *Store) Restore(ctx context.Context, snap *Snapshot, blob func(Attachmen
 	for _, c := range snap.RecoveryCodes {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO recovery_codes (user_id, code_hash, used_at) VALUES (?, ?, ?)`,
 			snap.User.ID, c.Hash, c.UsedAt); err != nil {
+			return err
+		}
+	}
+	for _, p := range snap.Passkeys {
+		if err := insertPasskey(ctx, tx, snap.User.ID, p); err != nil {
 			return err
 		}
 	}

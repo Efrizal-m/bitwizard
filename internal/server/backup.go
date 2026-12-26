@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/Efrizal-m/bitwizard/internal/store"
 	"github.com/Efrizal-m/bitwizard/internal/totp"
 	"github.com/Efrizal-m/bitwizard/internal/vaultcrypto"
+	"github.com/Efrizal-m/bitwizard/internal/webauthn"
 )
 
 // slowRequest is how long requests may take that move a whole vault or talk to Google. The
@@ -194,19 +196,37 @@ func nextAttachment(lines *bufio.Reader, a store.Attachment) ([]byte, error) {
 	return blob, nil
 }
 
+func checkPasskeys(passkeys []api.SnapshotPasskey) error {
+	seen := map[string]bool{}
+	for _, p := range passkeys {
+		credential := string(p.CredentialID)
+		_, address := webauthn.RPID(p.Origin)
+		_, err := webauthn.ParseKey(p.PublicKey)
+		if !vaultcrypto.ValidID(p.ID) || seen[p.ID] || credential == "" || seen[credential] || !address || err != nil || p.SignCount < 0 ||
+			cleanText(p.Name, maxDeviceLen, "") != p.Name || slices.ContainsFunc(p.Transports, func(way string) bool { return !transport.MatchString(way) }) {
+			return errors.New("one of its passkeys is malformed")
+		}
+		seen[p.ID], seen[credential] = true, true
+	}
+	return nil
+}
+
 // checkSnapshot holds a snapshot to the rules that its parts had to meet when they were
 // first stored.
 func checkSnapshot(snap *api.Snapshot) error {
-	if snap.Version != api.SnapshotVersion {
-		return fmt.Errorf("it has version %d, and this server reads version %d", snap.Version, api.SnapshotVersion)
+	if !snap.Readable() {
+		return fmt.Errorf("it has version %d, which this server cannot read", snap.Version)
 	}
 	a := snap.Account
 	if email, ok := normalizeEmail(a.Email); !ok || email != a.Email || !validAccount(a.UserID, a.KDF, a.AuthHash, a.WrappedVaultKey) || a.Rev < 0 {
 		return errors.New("its account is malformed")
 	}
 	if tf := a.TwoFactor; tf != nil {
-		if len(tf.Secret) < totp.MinSecretSize || len(tf.Secret) > 64 {
+		if (len(tf.Secret) > 0 || len(tf.Passkeys) == 0) && (len(tf.Secret) < totp.MinSecretSize || len(tf.Secret) > 64) {
 			return errors.New("its two-factor secret is malformed")
+		}
+		if err := checkPasskeys(tf.Passkeys); err != nil {
+			return err
 		}
 		for _, c := range tf.RecoveryCodes {
 			if len(c.Hash) != len(recoveryHash("")) {

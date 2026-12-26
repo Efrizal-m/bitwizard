@@ -54,9 +54,9 @@ const ifNotYou = "Kalau ini bukan kamu, segera ganti master password."
 // compose words an event for the owner. Most events are not worth a message; for those it
 // returns nil.
 func compose(e Event, zone *time.Location) *message {
-	from := ""
+	from, by := "", ""
 	if e.Device != "" {
-		from = " dari " + harmless(e.Device)
+		from, by = " dari "+harmless(e.Device), " lewat "+harmless(e.Device)
 	}
 	var m message
 	switch e.Type {
@@ -64,7 +64,7 @@ func compose(e Event, zone *time.Location) *message {
 		m = message{Title: "Login baru", Text: harmless(e.Detail) + " masuk ke BitWizard.", Urgent: true,
 			Advice: "Kalau ini bukan kamu, keluarkan perangkat itu di Akun, Perangkat, lalu ganti master password."}
 	case "recovery_code_used":
-		m = message{Title: "Kode pemulihan dipakai", Text: "Satu kode pemulihan dipakai sebagai pengganti kode verifikasi" + from + ".", Urgent: true,
+		m = message{Title: "Kode pemulihan dipakai", Text: "Satu kode pemulihan dipakai untuk verifikasi dua langkah" + from + ".", Urgent: true,
 			Advice: "Kalau ini bukan kamu, segera ganti master password dan buat kode pemulihan baru."}
 	case "password_changed":
 		m = message{Title: "Master password diganti", Text: "Master password diganti" + from + ", dan perangkat lain sudah dikeluarkan.", Urgent: true,
@@ -74,6 +74,16 @@ func compose(e Event, zone *time.Location) *message {
 	case "two_factor_disabled":
 		m = message{Title: "Verifikasi dua langkah dimatikan", Text: "Verifikasi dua langkah dimatikan" + from + ". Untuk masuk sekarang cukup master password.",
 			Urgent: true, Advice: ifNotYou}
+	case "passkey_added":
+		m = message{Title: "Passkey ditambah", Text: "Passkey " + harmless(e.Detail) + " ditambah" + by + ", dan sekarang bisa dipakai saat masuk.", Urgent: true,
+			Advice: "Kalau ini bukan kamu, hapus passkey itu di Akun, Verifikasi dua langkah, lalu ganti master password."}
+	case "passkey_removed":
+		m = message{Title: "Passkey dihapus", Text: "Passkey " + harmless(e.Detail) + " dihapus" + by + ", dan tidak bisa dipakai lagi.", Advice: ifNotYou}
+	case "authenticator_added":
+		m = message{Title: "Aplikasi autentikator dipasang", Text: "Aplikasi autentikator dipasang" + by + ", dan kodenya sekarang bisa dipakai saat masuk.", Urgent: true,
+			Advice: "Kalau ini bukan kamu, lepas aplikasi itu di Akun, Verifikasi dua langkah, lalu ganti master password."}
+	case "authenticator_removed":
+		m = message{Title: "Aplikasi autentikator dilepas", Text: "Aplikasi autentikator dilepas" + by + ", dan kodenya tidak berlaku lagi.", Advice: ifNotYou}
 	case "recovery_codes_replaced":
 		m = message{Title: "Kode pemulihan diganti", Text: "Kode pemulihan baru dibuat" + from + ". Yang lama tidak berlaku lagi.", Advice: ifNotYou}
 	case "all_sessions_revoked":

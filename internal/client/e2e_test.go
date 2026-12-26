@@ -47,6 +47,10 @@ func init() {
 
 var ctx = context.Background()
 
+var noFactor api.SecondFactor
+
+func typed(code string) api.SecondFactor { return api.SecondFactor{Code: code} }
+
 type clock struct {
 	mu sync.Mutex
 	t  time.Time
@@ -145,7 +149,7 @@ func (e *env) setup() {
 
 func (e *env) login(device string) *Vault {
 	e.t.Helper()
-	v, err := Login(ctx, e.api(), testEmail, testPassword, "", device)
+	v, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, device)
 	if err != nil {
 		e.t.Fatalf("login %s: %v", device, err)
 	}
@@ -274,22 +278,22 @@ func TestWrongPasswordIsRejectedThenThrottled(t *testing.T) {
 	e := newEnv(t)
 	e.setup()
 	for i := 0; i < 5; i++ {
-		if _, err := Login(ctx, e.api(), testEmail, "salah salah salah", "", "x"); !IsCode(err, api.CodeUnauthorized) {
+		if _, err := Login(ctx, e.api(), testEmail, "salah salah salah", noFactor, "x"); !IsCode(err, api.CodeUnauthorized) {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
 	}
 	// Locked out now, even with the right password.
-	_, err := Login(ctx, e.api(), testEmail, testPassword, "", "x")
+	_, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, "x")
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Code != api.CodeRateLimited || ae.RetryAfter < 1 {
 		t.Fatalf("after five failures: %v", err)
 	}
 	e.clock.Advance(61 * time.Second)
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "x"); err != nil {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, "x"); err != nil {
 		t.Fatalf("login after the lockout expired: %v", err)
 	}
 	// Unknown accounts fail the same way as wrong passwords.
-	if _, err := Login(ctx, e.api(), "siapa@example.com", testPassword, "", "x"); !IsCode(err, api.CodeUnauthorized) {
+	if _, err := Login(ctx, e.api(), "siapa@example.com", testPassword, noFactor, "x"); !IsCode(err, api.CodeUnauthorized) {
 		t.Fatalf("unknown account: %v", err)
 	}
 }
@@ -323,7 +327,7 @@ func TestClientRefusesWeakKDFFromServer(t *testing.T) {
 	}))
 	defer hostile.Close()
 	a, _ := NewAPI(hostile.URL, false)
-	if _, err := Login(ctx, a, testEmail, testPassword, "", "x"); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if _, err := Login(ctx, a, testEmail, testPassword, noFactor, "x"); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("login against a server asking for a weak KDF: %v", err)
 	}
 	if loginReached {
@@ -349,10 +353,10 @@ func TestChangePasswordKeepsItemsAndRevokesOtherSessions(t *testing.T) {
 		t.Fatalf("other session after a password change: %v", err)
 	}
 	mustSync(t, laptop) // the session that made the change stays valid
-	if _, err := Login(ctx, e.api(), testEmail, testPassword, "", "x"); !IsCode(err, api.CodeUnauthorized) {
+	if _, err := Login(ctx, e.api(), testEmail, testPassword, noFactor, "x"); !IsCode(err, api.CodeUnauthorized) {
 		t.Fatalf("login with the old password: %v", err)
 	}
-	fresh, err := Login(ctx, e.api(), testEmail, next, "", "tablet")
+	fresh, err := Login(ctx, e.api(), testEmail, next, noFactor, "tablet")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +527,7 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 	if err := Setup(ctx, e.api(), testEmail, canaries["master password"], e.token); err != nil {
 		t.Fatal(err)
 	}
-	v, err := Login(ctx, e.api(), testEmail, canaries["master password"], "", "laptop")
+	v, err := Login(ctx, e.api(), testEmail, canaries["master password"], noFactor, "laptop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +555,7 @@ func TestPlaintextNeverReachesTheServer(t *testing.T) {
 		t.Fatalf("import: %d, %v", n, err)
 	}
 	secret, _ := v.NewTwoFactorSecret()
-	recovery, err := v.EnableTwoFactor(ctx, canaries["master password"], secret, totp.Code(secret, totp.Step(e.clock.Now())))
+	recovery, err := v.EnableTwoFactor(ctx, canaries["master password"], secret, totp.Code(secret, totp.Step(e.clock.Now())), noFactor)
 	if err != nil {
 		t.Fatal(err)
 	}

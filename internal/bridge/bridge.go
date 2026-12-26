@@ -46,6 +46,8 @@ type failure struct {
 	Code       string `json:"code"`
 	Message    string `json:"message"`
 	RetryAfter int    `json:"retry_after,omitempty"`
+	// Factors tells what the account wants besides the master password.
+	Factors *api.Factors `json:"factors,omitempty"`
 }
 
 type reply struct {
@@ -70,7 +72,7 @@ func classify(err error) *failure {
 	case errors.As(err, &fe):
 		f.Code = fe.Code
 	case errors.As(err, &ae):
-		f.Code, f.Message, f.RetryAfter = ae.Code, ae.Message, ae.RetryAfter
+		f.Code, f.Message, f.RetryAfter, f.Factors = ae.Code, ae.Message, ae.RetryAfter, ae.Factors
 	case errors.Is(err, client.ErrLocked):
 		f.Code = codeLocked
 	case errors.Is(err, client.ErrWrongPassword):

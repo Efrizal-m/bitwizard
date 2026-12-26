@@ -5,6 +5,7 @@ import { describeDevice } from './device.js';
 import { h, busy, field, formatTime } from './dom.js';
 import { codeField, form, passwordField, textField } from './forms.js';
 import { ask, say } from './link.js';
+import { WRONG_CODE } from './messages.js';
 
 const root = document.getElementById('app');
 const notice = document.getElementById('notice');
@@ -67,17 +68,19 @@ function signInPage({ last }) {
           await signIn();
         } catch (err) {
           if (err.code !== 'totp_required') throw err;
-          codePage(signIn, last);
+          codePage(signIn, last, err.factors);
         }
       },
     }));
 }
 
-function codePage(signIn, last) {
-  const code = codeField('Kode verifikasi', { hint: 'Enam angka dari aplikasi autentikator, atau salah satu kode pemulihan.' });
+function codePage(signIn, last, { app: hasApp } = { app: true }) {
+  const code = codeField('Kode verifikasi', { hint: hasApp ? 'Enam angka dari aplikasi autentikator, atau salah satu kode pemulihan.'
+    : 'Passkey belum bisa dipakai di sini. Buat kode di web vault: Akun, Verifikasi dua langkah, Buat kode. Salah satu kode pemulihan juga bisa.' });
   code.input.removeAttribute('inputmode'); // recovery codes have letters
   cover(form({
-    fields: [code.row], submit: 'Lanjutkan', working: 'Memeriksa\u2026', action: () => signIn(code.input.value),
+    fields: [code.row], submit: 'Lanjutkan', working: 'Memeriksa\u2026', errors: hasApp ? {} : { totp_invalid: WRONG_CODE },
+    action: () => signIn(code.input.value),
     extra: h('button', { type: 'button', class: 'plain', onclick: () => signInPage({ last }) }, 'Batal'),
   }));
 }

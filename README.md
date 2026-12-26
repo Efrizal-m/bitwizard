@@ -15,7 +15,7 @@ end-to-end: server hanya menyimpan ciphertext dan tidak pernah menerima master p
 | M2 | Web vault untuk laptop dan HP | Selesai |
 | M3 | Backup ke Google Drive dan pemulihan, impor dan ekspor, 2FA, akses dari HP lewat Tailscale | Selesai, menunggu dicoba dengan Google dan Tailscale sungguhan |
 | M4 | Ekstensi untuk Chrome dan Firefox, kode verifikasi per item | Selesai |
-| M5 | Riwayat password, kesehatan password, akses offline, notifikasi, kartu, identitas, dan lampiran. Menyusul: passkey | Berjalan |
+| M5 | Riwayat password, kesehatan password, akses offline, notifikasi, kartu, identitas, lampiran, dan passkey | Selesai |
 
 Yang sudah berjalan:
 
@@ -34,7 +34,7 @@ Yang sudah berjalan:
   ekstensi, dan di web vault kalau kamu menyalakannya. Web vault bisa dipasang di layar utama HP.
 - Backup terenkripsi setiap hari, paling lambat satu jam setelah ada perubahan, di server dan di Google
   Drive milik sendiri. Server baru bisa dipulihkan hanya dengan satu file dan master password.
-- Verifikasi dua langkah dengan aplikasi autentikator dan kode pemulihan sekali pakai.
+- Verifikasi dua langkah dengan passkey, aplikasi autentikator, atau keduanya, dan kode pemulihan sekali pakai.
 - Impor dari Bitwarden, Chrome, Edge, Firefox, dan Safari tanpa menggandakan item. Ekspor ke file
   terenkripsi atau ke format Bitwarden.
 - Akses dari HP lewat Tailscale dengan HTTPS, tanpa membuka port ke internet.
@@ -137,6 +137,7 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
 | `internal/notify` | Notifikasi: kejadian mana yang diberitahukan, antreannya, dan pengirimannya |
 | `internal/keyring` | Enkripsi rahasia yang harus bisa dibaca lagi oleh server |
 | `internal/totp` | Kode verifikasi (RFC 6238), untuk masuk ke server ini dan untuk akun di dalam vault |
+| `internal/webauthn` | Memeriksa passkey (Web Authentication Level 3) saat didaftarkan dan dipakai |
 | `internal/client` | Klien API, enkripsi item, generator, impor, ekspor, pemulihan. Dipakai CLI, web vault, dan ekstensi |
 | `internal/bridge`, `internal/promise` | Penghubung antara halaman JavaScript dan inti WebAssembly |
 | `internal/site`, `internal/fill` | Mencocokkan alamat halaman dengan login yang tersimpan |
@@ -154,7 +155,8 @@ plaintext, kunci, dan token tidak pernah muncul di database, backup, maupun log 
   untuk dibaca.
 - Ekstensi belum ada di toko Chrome maupun Firefox, jadi dipasang sendiri.
 - Notifikasi dikirim oleh server itu sendiri, jadi server yang mati tidak bisa memberi tahu.
-- Passkey tidak bisa diimpor atau disimpan.
+- Passkey untuk situs lain tidak bisa diimpor atau disimpan. Passkey untuk masuk ke BitWizard sendiri hanya berlaku
+  di web vault.
 - Kata-kata passphrase berbahasa Inggris, dari daftar kata EFF.
 - Driver SQLite yang dipakai adalah `github.com/ncruces/go-sqlite3` (pure Go, tanpa CGO). Kode
   hanya memakai `database/sql`, jadi driver bisa diganti tanpa mengubah logika.

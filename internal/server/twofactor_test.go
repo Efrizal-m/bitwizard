@@ -51,7 +51,7 @@ func (d *device) expect(status int, wantCode string, rec *httptest.ResponseRecor
 
 func (d *device) login(code string) *httptest.ResponseRecorder {
 	d.t.Helper()
-	return d.send(http.MethodPost, "/auth/login", api.LoginRequest{Email: "budi@example.com", AuthKey: d.key, DeviceName: "test", Code: code}, nil)
+	return d.send(http.MethodPost, "/auth/login", api.LoginRequest{Email: "budi@example.com", AuthKey: d.key, DeviceName: "test", SecondFactor: api.SecondFactor{Code: code}}, nil)
 }
 
 func signIn(t *testing.T, s *Server, st *store.Store) *device {
@@ -122,15 +122,15 @@ func TestTwoFactorSignIn(t *testing.T) {
 	// A new set replaces the old one.
 	var fresh api.RecoveryCodes
 	*now = now.Add(2 * time.Minute)
-	d.expect(200, "", d.send("POST", "/two-factor/recovery-codes", api.TwoFactorRequest{AuthKey: d.key, Code: current()}, &fresh))
+	d.expect(200, "", d.send("POST", "/two-factor/recovery-codes", api.TwoFactorRequest{AuthKey: d.key, SecondFactor: api.SecondFactor{Code: current()}}, &fresh))
 	d.expect(401, api.CodeTOTPInvalid, d.login(set.Codes[1]))
 	d.expect(200, "", d.login(fresh.Codes[1]))
 
 	// Switching it off takes both factors; a recovery code counts as the second.
-	d.expect(401, api.CodeTOTPInvalid, d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, Code: wrong()}, nil))
-	d.expect(204, "", d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, Code: fresh.Codes[2]}, nil))
+	d.expect(401, api.CodeTOTPInvalid, d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, SecondFactor: api.SecondFactor{Code: wrong()}}, nil))
+	d.expect(204, "", d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, SecondFactor: api.SecondFactor{Code: fresh.Codes[2]}}, nil))
 	d.expect(200, "", d.login(""))
-	d.expect(409, api.CodeTOTPState, d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, Code: fresh.Codes[3]}, nil))
+	d.expect(409, api.CodeTOTPState, d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, SecondFactor: api.SecondFactor{Code: fresh.Codes[3]}}, nil))
 }
 
 func TestWrongCodesLockTheAccount(t *testing.T) {
@@ -168,20 +168,24 @@ func TestALostServerKeyLeavesTheRecoveryCodes(t *testing.T) {
 	d.expect(401, api.CodeTOTPRequired, d.login("")) // it does not fall back to the password alone
 	d.expect(500, api.CodeInternal, d.login(totp.Code(secret, totp.Step(*now))))
 	d.expect(200, "", d.login(set.Codes[0]))
-	d.expect(204, "", d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, Code: set.Codes[1]}, nil))
+	d.expect(204, "", d.send("POST", "/two-factor/disable", api.TwoFactorRequest{AuthKey: d.key, SecondFactor: api.SecondFactor{Code: set.Codes[1]}}, nil))
 }
 
 // A session alone is not enough for changes that would outlast it.
 func TestSensitiveChangesNeedTheMasterPassword(t *testing.T) {
 	wrong := make([]byte, 32)
 	for path, req := range map[string]any{
-		"POST /two-factor":                api.EnableTwoFactorRequest{AuthKey: wrong, Secret: totp.NewSecret(), Code: "123456"},
-		"POST /two-factor/disable":        api.TwoFactorRequest{AuthKey: wrong, Code: "123456"},
-		"POST /two-factor/recovery-codes": api.TwoFactorRequest{AuthKey: wrong, Code: "123456"},
-		"PUT /backup/key":                 api.BackupKeyRequest{AuthKey: wrong, BackupKey: make([]byte, 32)},
-		"POST /backup/drive":              api.ConnectDriveRequest{AuthKey: wrong, ClientID: "x", ClientSecret: "y"},
-		"POST /backup/drive/disconnect":   api.AuthKeyRequest{AuthKey: wrong},
-		"POST /account/password":          api.ChangePasswordRequest{CurrentAuthKey: wrong},
+		"POST /two-factor":                 api.EnableTwoFactorRequest{AuthKey: wrong, Secret: totp.NewSecret(), Code: "123456"},
+		"POST /two-factor/disable":         api.TwoFactorRequest{AuthKey: wrong, SecondFactor: api.SecondFactor{Code: "123456"}},
+		"POST /two-factor/app/remove":      api.TwoFactorRequest{AuthKey: wrong, SecondFactor: api.SecondFactor{Code: "123456"}},
+		"POST /two-factor/passkeys/new":    api.TwoFactorRequest{AuthKey: wrong},
+		"POST /two-factor/passkeys/remove": api.RemovePasskeyRequest{TwoFactorRequest: api.TwoFactorRequest{AuthKey: wrong}, ID: "x"},
+		"POST /two-factor/sign-in-code":    api.TwoFactorRequest{AuthKey: wrong, SecondFactor: api.SecondFactor{Passkey: &api.PasskeyAnswer{}}},
+		"POST /two-factor/recovery-codes":  api.TwoFactorRequest{AuthKey: wrong, SecondFactor: api.SecondFactor{Code: "123456"}},
+		"PUT /backup/key":                  api.BackupKeyRequest{AuthKey: wrong, BackupKey: make([]byte, 32)},
+		"POST /backup/drive":               api.ConnectDriveRequest{AuthKey: wrong, ClientID: "x", ClientSecret: "y"},
+		"POST /backup/drive/disconnect":    api.AuthKeyRequest{AuthKey: wrong},
+		"POST /account/password":           api.ChangePasswordRequest{CurrentAuthKey: wrong},
 	} {
 		t.Run(path, func(t *testing.T) {
 			s, st, _ := newServer(t, false)

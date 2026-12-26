@@ -66,6 +66,7 @@ type APIError struct {
 	Message    string
 	Item       *api.Item
 	RetryAfter int
+	Factors    *api.Factors
 }
 
 func (e *APIError) Error() string {
@@ -91,7 +92,7 @@ func decodeError(status int, body []byte) error {
 		}
 		e = api.Error{Code: api.CodeInternal, Message: fmt.Sprintf("unexpected response with status %d", status)}
 	}
-	return &APIError{Status: status, Code: e.Code, Message: e.Message, Item: e.Item, RetryAfter: e.RetryAfter}
+	return &APIError{Status: status, Code: e.Code, Message: e.Message, Item: e.Item, RetryAfter: e.RetryAfter, Factors: e.Factors}
 }
 
 // UnreachableError means the request never got an answer from the server.
@@ -185,7 +186,19 @@ func (a *API) Audit(ctx context.Context, limit int) ([]api.AuditEvent, error) {
 
 func (a *API) TwoFactor(ctx context.Context) (api.TwoFactorStatus, error) {
 	var out api.TwoFactorStatus
-	return out, a.do(ctx, methodGet, api.Prefix+"/two-factor", nil, &out)
+	err := a.do(ctx, methodGet, api.Prefix+"/two-factor", nil, &out)
+	if out.Enabled && len(out.Passkeys) == 0 {
+		out.App = true // a server from before there were passkeys does not say so
+	}
+	return out, err
+}
+
+// AddPasskey registers the passkey that the browser has made for Vault.NewPasskey. If it is the
+// first second factor, it comes with recovery codes.
+func (a *API) AddPasskey(ctx context.Context, made api.AddPasskeyRequest) ([]string, error) {
+	var out api.RecoveryCodes
+	err := a.do(ctx, methodPost, api.Prefix+"/two-factor/passkeys", made, &out)
+	return out.Codes, err
 }
 
 func (a *API) Backup(ctx context.Context) (api.BackupStatus, error) {

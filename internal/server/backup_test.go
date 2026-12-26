@@ -106,8 +106,7 @@ func TestBatches(t *testing.T) {
 }
 
 func snapshot() api.Snapshot {
-	return api.Snapshot{
-		Version: api.SnapshotVersion,
+	snap := api.Snapshot{
 		Account: api.SnapshotAccount{
 			UserID: vaultcrypto.NewID(), Email: "budi@example.com", KDF: vaultcrypto.NewKDFParams(), Rev: 2,
 			AuthHash: vaultcrypto.AuthHash([]byte("key")), WrappedVaultKey: make([]byte, vaultcrypto.WrappedKeySize),
@@ -116,6 +115,8 @@ func snapshot() api.Snapshot {
 		Items: []api.Item{{ID: vaultcrypto.NewID(), Rev: 2, Blob: make([]byte, 300)}},
 		Drive: &api.DriveConnection{ClientID: "id", RefreshToken: "token"},
 	}
+	snap.Finish()
+	return snap
 }
 
 func TestRecover(t *testing.T) {
@@ -134,7 +135,8 @@ func TestRecover(t *testing.T) {
 		t.Fatalf("wrong setup token: status %d", res.StatusCode)
 	}
 	for name, change := range map[string]func(*api.Snapshot){
-		"newer version":  func(x *api.Snapshot) { x.Version++ },
+		"newer version":  func(x *api.Snapshot) { x.Version = 3 },
+		"no version":     func(x *api.Snapshot) { x.Version = 0 },
 		"email":          func(x *api.Snapshot) { x.Account.Email = "Budi@example.com" },
 		"user ID":        func(x *api.Snapshot) { x.Account.UserID = "budi" },
 		"weak KDF":       func(x *api.Snapshot) { x.Account.KDF.Time = 1 },

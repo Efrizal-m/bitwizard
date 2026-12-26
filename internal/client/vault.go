@@ -116,9 +116,10 @@ type Vault struct {
 	erased  map[string]bool
 }
 
-// Login authenticates and returns an unlocked vault with an empty local cache. If the
-// server answers api.CodeTOTPRequired, try again with a two-factor or recovery code.
-func Login(ctx context.Context, a *API, email, password, code, device string) (*Vault, error) {
+// Login authenticates and returns an unlocked vault with an empty local cache. If the server
+// answers api.CodeTOTPRequired, try again with one of the second factors that the error names.
+func Login(ctx context.Context, a *API, email, password string, second api.SecondFactor, device string) (*Vault, error) {
+	second.Code = strings.TrimSpace(second.Code)
 	var pre api.PreloginResponse
 	if err := a.do(ctx, methodPost, api.Prefix+"/auth/prelogin", api.PreloginRequest{Email: email}, &pre); err != nil {
 		return nil, err
@@ -131,7 +132,7 @@ func Login(ctx context.Context, a *API, email, password, code, device string) (*
 	}
 	var res api.LoginResponse
 	err = a.do(ctx, methodPost, api.Prefix+"/auth/login", api.LoginRequest{
-		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: a.cookieSession(), Code: strings.TrimSpace(code),
+		Email: email, AuthKey: keys.Auth, DeviceName: device, Web: a.cookieSession(), SecondFactor: second,
 	}, &res)
 	if err != nil {
 		keys.Zero()

@@ -156,7 +156,7 @@ func (c *core) call(ctx context.Context, method string, a args, _ []byte) (any, 
 		if err != nil {
 			return nil, err
 		}
-		v, err := client.Login(ctx, conn, a.Email, a.Password, a.Code, a.Device)
+		v, err := client.Login(ctx, conn, a.Email, a.Password, api.SecondFactor{Code: a.Code}, a.Device)
 		if err != nil {
 			return nil, err
 		}
