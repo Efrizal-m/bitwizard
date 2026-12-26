@@ -904,7 +904,7 @@ func TestChannelsMoveToAnotherServer(t *testing.T) {
 	}
 }
 
-func TestDeviceNamesCannotCarryLinks(t *testing.T) {
+func TestNamesCannotCarryLinks(t *testing.T) {
 	for in, want := range map[string]string{
 		"Firefox di Windows":                  "Firefox di Windows",
 		"laptop-budi.local":                   "laptop-budi local",
@@ -919,6 +919,13 @@ func TestDeviceNamesCannotCarryLinks(t *testing.T) {
 	} {
 		if got := harmless(in); got != want {
 			t.Errorf("harmless(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Both names are up to whoever is signed in: that of the device, and that of a passkey.
+	for _, typ := range []string{"login_success", "passkey_added", "passkey_removed"} {
+		e := Event{Device: "https://a.example", AuditEvent: store.AuditEvent{Type: typ, IP: "::1", Detail: "buka https://b.example"}}
+		if text := compose(e, time.UTC).plain(); strings.Contains(text, "://") || strings.Contains(text, ".example") || !strings.Contains(text, "buka https b example") {
+			t.Errorf("%s: %q", typ, text)
 		}
 	}
 	if got := address("127.0.0.1"); !strings.Contains(got, "terowongan SSH") {

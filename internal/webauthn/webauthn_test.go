@@ -2,6 +2,12 @@ package webauthn
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -162,12 +168,43 @@ func TestAnswersFromElsewhereAreRefused(t *testing.T) {
 	}
 }
 
+// What a browser says about a new passkey is not signed, so a test can say anything.
+func TestWhatTheBrowserSays(t *testing.T) {
+	_, v := named(t, "ES256 Credential with No Attestation")
+	r, _ := v.registration()
+	for clientData, ok := range map[string]bool{
+		`{"type":"webauthn.create","challenge":"abc","origin":"https://example.org"}`:                                                       true,
+		`{"type":"webauthn.create","challenge":"abc","origin":"https://example.org","crossOrigin":false,"other":[1]}`:                       true,
+		`{"type":"webauthn.create","challenge":"abc","origin":"https://example.org","crossOrigin":true}`:                                    false,
+		`{"type":"webauthn.create","challenge":"abc","origin":"https://example.org","crossOrigin":false,"topOrigin":"https://example.org"}`: false,
+		`{"type":"webauthn.create","challenge":"abd","origin":"https://example.org"}`:                                                       false,
+		`{"type":"webauthn.create","challenge":"abc","origin":"https://example.org."}`:                                                      false,
+		`{"type":"webauthn.create","challenge":"abc"}`:                                                                                      false,
+		`{"type":"webauthn.create","origin":"https://example.org"}`:                                                                         false,
+		`{"type":"payment.get","challenge":"abc","origin":"https://example.org"}`:                                                           false,
+		`{"challenge":"abc","origin":"https://example.org"}`:                                                                                false,
+		`["webauthn.create","abc","https://example.org"]`:                                                                                   false,
+	} {
+		r.ClientData = []byte(clientData)
+		if _, err := r.Verify("abc", at); (err == nil) != ok {
+			t.Errorf("%s: %v", clientData, err)
+		}
+	}
+	// The caller knows of no challenge, and neither does the browser. That is no match.
+	r.ClientData = []byte(`{"type":"webauthn.create","origin":"https://example.org"}`)
+	if _, err := r.Verify(Challenge(r.ClientData), at); err == nil {
+		t.Error("a passkey without a challenge was accepted")
+	}
+}
+
 // answer puts an answer together from parts, the way a browser does.
 type answer struct {
 	flags byte
+	host  string // the one that the passkey says it belongs to, if not the right one
 	// credential is what comes after the fixed part: the make, the ID and the public key.
 	credential []byte
 	after      []byte
+	short      int // how much is left of all that, if not everything
 }
 
 const at = "https://example.org"
@@ -185,10 +222,17 @@ func (x answer) registration(t testing.TB) Registration {
 	if x.flags != 0 {
 		head[32] = x.flags
 	}
+	if x.host != "" {
+		host := sha256.Sum256([]byte(x.host))
+		copy(head, host[:])
+	}
 	if x.credential != nil {
 		credential = x.credential
 	}
 	data = append(append(bytes.Clone(head), credential...), x.after...)
+	if x.short > 0 {
+		data = data[:x.short]
+	}
 	// a map with only what matters: {"authData": data}
 	attestation := append([]byte("\xa1\x68authData\x59"), byte(len(data)>>8), byte(len(data)))
 	return Registration{ClientData: r.ClientData, Attestation: append(attestation, data...)}
@@ -218,26 +262,31 @@ func TestOnlyWellFormedPasskeysAreRegistered(t *testing.T) {
 		answer
 		ok bool
 	}{
-		"nothing unusual":                   {answer{flags: good}, true},
-		"on several devices":                {answer{flags: good | backupEligible | backedUp}, true},
-		"with an extension":                 {answer{flags: good | hasExtensions, after: []byte("\xa1\x6bcredProtect\x02")}, true},
-		"nobody there":                      {answer{flags: hasCredential}, false},
-		"no passkey in it":                  {answer{flags: userPresent}, false},
-		"backed up but not made for it":     {answer{flags: good | backedUp}, false},
-		"an extension that is not there":    {answer{flags: good | hasExtensions}, false},
-		"an extension that is not declared": {answer{flags: good, after: []byte("\xa0")}, false},
-		"something after the extension":     {answer{flags: good | hasExtensions, after: []byte("\xa0\xa0")}, false},
-		"cut off before the ID":             {answer{flags: good, credential: make16}, false},
-		"cut off in the ID":                 {answer{flags: good, credential: with(32, make([]byte, 31), nil)}, false},
-		"cut off in the key":                {answer{flags: good, credential: with(32, make([]byte, 32), key[:len(key)-1])}, false},
-		"no ID":                             {answer{flags: good, credential: with(0, nil, key)}, false},
-		"a short ID":                        {answer{flags: good, credential: with(1, []byte{1}, key)}, true},
-		"the longest ID":                    {answer{flags: good, credential: with(1023, make([]byte, 1023), key)}, true},
-		"an ID that is too long":            {answer{flags: good, credential: with(1024, make([]byte, 1024), key)}, false},
-		"another algorithm":                 {answer{flags: good, credential: with(1, []byte{1}, changed("\x03\x26", "\x03\x27"))}, false},
-		"another curve":                     {answer{flags: good, credential: with(1, []byte{1}, changed("\x20\x01", "\x20\x02"))}, false},
-		"a key off the curve":               {answer{flags: good, credential: with(1, []byte{1}, changed("\xaf\xef", "\xaf\xee"))}, false},
-		"a number in place of the key":      {answer{flags: good, credential: with(1, []byte{1}, []byte{1})}, false},
+		"nothing unusual":                     {answer{flags: good}, true},
+		"on several devices":                  {answer{flags: good | backupEligible | backedUp}, true},
+		"with an extension":                   {answer{flags: good | hasExtensions, after: []byte("\xa1\x6bcredProtect\x02")}, true},
+		"made for this host":                  {answer{flags: good, host: "example.org"}, true},
+		"made for the domain above":           {answer{flags: good, host: "org"}, false},
+		"made for another host":               {answer{flags: good, host: "example.com"}, false},
+		"cut off after the flags":             {answer{flags: good, short: 33}, false},
+		"cut off before the end of the count": {answer{flags: good, short: 36}, false},
+		"nobody there":                        {answer{flags: hasCredential}, false},
+		"no passkey in it":                    {answer{flags: userPresent}, false},
+		"backed up but not made for it":       {answer{flags: good | backedUp}, false},
+		"an extension that is not there":      {answer{flags: good | hasExtensions}, false},
+		"an extension that is not declared":   {answer{flags: good, after: []byte("\xa0")}, false},
+		"something after the extension":       {answer{flags: good | hasExtensions, after: []byte("\xa0\xa0")}, false},
+		"cut off before the ID":               {answer{flags: good, credential: make16}, false},
+		"cut off in the ID":                   {answer{flags: good, credential: with(32, make([]byte, 31), nil)}, false},
+		"cut off in the key":                  {answer{flags: good, credential: with(32, make([]byte, 32), key[:len(key)-1])}, false},
+		"no ID":                               {answer{flags: good, credential: with(0, nil, key)}, false},
+		"a short ID":                          {answer{flags: good, credential: with(1, []byte{1}, key)}, true},
+		"the longest ID":                      {answer{flags: good, credential: with(1023, make([]byte, 1023), key)}, true},
+		"an ID that is too long":              {answer{flags: good, credential: with(1024, make([]byte, 1024), key)}, false},
+		"another algorithm":                   {answer{flags: good, credential: with(1, []byte{1}, changed("\x03\x26", "\x03\x27"))}, false},
+		"another curve":                       {answer{flags: good, credential: with(1, []byte{1}, changed("\x20\x01", "\x20\x02"))}, false},
+		"a key off the curve":                 {answer{flags: good, credential: with(1, []byte{1}, changed("\xaf\xef", "\xaf\xee"))}, false},
+		"a number in place of the key":        {answer{flags: good, credential: with(1, []byte{1}, []byte{1})}, false},
 	} {
 		if _, err := x.registration(t).Verify(challenge, at); (err == nil) != x.ok {
 			t.Errorf("%s: %v", name, err)
@@ -253,10 +302,31 @@ func TestOnlyWellFormedPasskeysAreRegistered(t *testing.T) {
 	}
 }
 
-func TestRSAKeysHaveASensibleSize(t *testing.T) {
+func TestOnlySomeKindsOfKeysAreUsed(t *testing.T) {
 	_, v := named(t, "Packed Attestation with RS256 Credential")
 	if _, err := ParseKey(v.PublicKey); err != nil {
 		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edwards, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []any{&other.PublicKey, edwards} {
+		der, err := x509.MarshalPKIXPublicKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseKey(der); err == nil {
+			t.Errorf("a key of type %T was accepted", key)
+		}
+	}
+	good := []byte{1, 0, 1}
+	if _, err := encodeKey(map[any]any{int64(1): int64(3), int64(3): int64(-37), int64(-1): bytes.Repeat([]byte{0xff}, 256), int64(-2): good}); err == nil {
+		t.Error("RSA with another algorithm was accepted")
 	}
 	rsaKey := func(bits int, exponent []byte) any {
 		n := bytes.Repeat([]byte{0xff}, bits/8)
@@ -267,8 +337,8 @@ func TestRSAKeysHaveASensibleSize(t *testing.T) {
 		exponent []byte
 		ok       bool
 	}{
-		{2048, []byte{1, 0, 1}, true}, {4096, []byte{1, 0, 1}, true}, {1024, []byte{1, 0, 1}, false}, {8192, []byte{1, 0, 1}, false},
-		{2048, nil, false}, {2048, []byte{1, 0, 0, 0, 1}, false}, {0, []byte{1, 0, 1}, false},
+		{2048, good, true}, {4096, good, true}, {1024, good, false}, {8192, good, false}, {0, good, false},
+		{2048, nil, false}, {2048, []byte{1, 0, 0, 0, 1}, false},
 	} {
 		if der, err := encodeKey(rsaKey(x.bits, x.exponent)); (err == nil) != x.ok {
 			t.Errorf("%d bits, exponent %x: %x, %v", x.bits, x.exponent, der, err)
@@ -322,7 +392,7 @@ func TestDecode(t *testing.T) {
 	for name, in := range map[string]string{
 		"nothing": "", "a number cut off": "19", "a large number": "1bffffffffffffffff", "a text cut off": "6449", "a string without end": "5f41ff", "a tag": "c100",
 		"a fraction": "f93c00", "a list cut off": "8201", "a map cut off": "a101", "a map without a value": "a1", "a list as a key": "a18000", "a key twice": "a201010102",
-		"a length that is not one": "1c", "an unknown simple value": "f7", "more than there is": "9bffffffffffffffff00", "deeper than anything real": strings.Repeat("81", 20) + "00",
+		"a length that is not one": "1c" + strings.Repeat("00", 16), "an unknown simple value": "f7", "more than there is": "9bffffffffffffffff00", "deeper than anything real": strings.Repeat("81", 20) + "00",
 	} {
 		raw, _ := hex.DecodeString(in)
 		if got, _, err := decode(raw, 0); err == nil {

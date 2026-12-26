@@ -226,7 +226,9 @@ func TestWrongAnswersAreRefusedAndCounted(t *testing.T) {
 	s, st, now := newServer(t, false)
 	b := newBrowser(signIn(t, s, st), home)
 	laptop, _ := b.add("Laptop", api.SecondFactor{})
-	laptop.Counts = true
+	*now = now.Add(time.Minute) // the laptop comes first on the list
+	key, _ := b.add("Security key", b.touch())
+	key.Counts = true
 	stranger, _, _ := webauthntest.New([]byte("x"), home)
 	attempt := func(p *webauthntest.Passkey, origin string, spoil func(*api.PasskeyAnswer)) *httptest.ResponseRecorder {
 		t.Helper()
@@ -237,11 +239,18 @@ func TestWrongAnswersAreRefusedAndCounted(t *testing.T) {
 	}
 	plain := func(*api.PasskeyAnswer) {}
 	b.expect(200, "", attempt(laptop, home, plain))
+	b.expect(200, "", attempt(key, home, plain))
 
 	for name, try := range map[string]func() *httptest.ResponseRecorder{
 		"a passkey that is not registered": func() *httptest.ResponseRecorder { return attempt(stranger, home, plain) },
 		"another passkey under this name": func() *httptest.ResponseRecorder {
 			return attempt(stranger, home, func(a *api.PasskeyAnswer) { a.ID = laptop.ID })
+		},
+		"a passkey under another name": func() *httptest.ResponseRecorder {
+			return attempt(laptop, home, func(a *api.PasskeyAnswer) { a.ID = stranger.ID })
+		},
+		"a passkey under the name of the other": func() *httptest.ResponseRecorder {
+			return attempt(laptop, home, func(a *api.PasskeyAnswer) { a.ID = key.ID })
 		},
 		"a page at another address":        func() *httptest.ResponseRecorder { return attempt(laptop, "https://bitwizard.example.com", plain) },
 		"another service on the same host": func() *httptest.ResponseRecorder { return attempt(laptop, home+":8443", plain) },
@@ -249,10 +258,10 @@ func TestWrongAnswersAreRefusedAndCounted(t *testing.T) {
 			return attempt(laptop, home, func(a *api.PasskeyAnswer) { a.AuthenticatorData[36]++ })
 		},
 		"a copy that is behind": func() *httptest.ResponseRecorder {
-			count := laptop.Count
-			laptop.Count = 0
-			defer func() { laptop.Count = count + 10 }()
-			return attempt(laptop, home, plain)
+			count := key.Count
+			key.Count = 0
+			defer func() { key.Count = count }()
+			return attempt(key, home, plain)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -418,7 +427,12 @@ func TestSignInCodes(t *testing.T) {
 	*now = now.Add(signInCodeFor)
 	b.expect(401, api.CodeTOTPInvalid, b.login(code))
 
-	// It takes a passkey to make one. A code will not do.
+	// It takes a passkey to make one, and the right answer. A code will not do.
+	b.expect(401, api.CodePasskeyExpired, b.send("POST", "/two-factor/sign-in-code", b.change(api.SecondFactor{Passkey: &api.PasskeyAnswer{}}), nil))
+	var ask api.PasskeyRequest
+	b.expect(200, "", b.send("POST", "/two-factor/passkeys/ask", nil, &ask))
+	stranger, _, _ := webauthntest.New([]byte("x"), home)
+	b.expect(401, api.CodePasskeyInvalid, b.send("POST", "/two-factor/sign-in-code", b.change(api.SecondFactor{Passkey: b.sign(stranger, ask.Challenge)}), nil))
 	for _, other := range []api.SecondFactor{{}, {Code: codes[0]}, {Code: made()}} {
 		b.expect(409, api.CodeTOTPState, b.send("POST", "/two-factor/sign-in-code", b.change(other), nil))
 	}
@@ -494,10 +508,28 @@ func TestOpenRequestsAreLimited(t *testing.T) {
 	if n := len(q.open); n > maxOpenRequests {
 		t.Errorf("%d open requests", n)
 	}
+	clear(q.open)
+	for range 10 {
+		q.add("x")
+	}
 	now = now.Add(passkeyPatience)
 	q.add("x")
 	if n := len(q.open); n != 1 {
 		t.Errorf("%d open requests after the others have expired", n)
+	}
+}
+
+func TestASignInCodeIsForOneAccount(t *testing.T) {
+	c := &signInCode{now: time.Now}
+	if c.take("budi", "") {
+		t.Error("no code was made, and none was accepted")
+	}
+	digits, _ := c.renew("budi")
+	if c.take("siti", digits) {
+		t.Error("the code works for another account")
+	}
+	if !c.take("budi", digits) {
+		t.Error("the code does not work")
 	}
 }
 
