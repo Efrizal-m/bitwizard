@@ -281,14 +281,18 @@ test('one request for one answer, also for changes', async ({ page, server }) =>
   await openAccount(page, PAGE);
   const late = (path, status) => page.route(`**${path}`,
     (route) => route.fulfill({ status, json: { code: 'passkey_expired', message: 'too long ago' } }), { times: 1 });
+  const asked = { new: 0, ask: 0 };
+  page.on('request', (request) => {
+    const [, what] = request.url().match(/\/two-factor\/passkeys\/(new|ask)$/) ?? [];
+    if (what) asked[what]++;
+  });
   await late('/two-factor/passkeys', 409);
   await makePasskey(page, 'Laptop');
   await expect(page.getByRole('alert')).toContainText('Waktunya habis');
   await button(page, 'Buat passkey').click();
   await noteCodes(page);
+  expect(asked.new).toBe(2);
 
-  let asked = 0;
-  page.on('request', (request) => { if (request.url().endsWith('/two-factor/passkeys/ask')) asked++; });
   await button(page, 'Hapus passkey Laptop').click();
   await page.getByLabel('Master password').fill(master);
   await device.user('refuses');
@@ -298,10 +302,10 @@ test('one request for one answer, also for changes', async ({ page, server }) =>
   await late('/two-factor/passkeys/remove', 401);
   await button(page, 'Hapus').click();
   await expect(page.getByRole('alert')).toContainText('Waktunya habis');
-  expect(asked).toBe(1); // nobody has answered the first time
+  expect(asked.ask).toBe(1); // nobody has answered the first time
   await button(page, 'Hapus').click();
   await expect(page.getByText('Passkey Laptop dihapus.')).toBeVisible();
-  expect(asked).toBe(2);
+  expect(asked.ask).toBe(2);
 });
 
 test('an answer that got lost on its way does not get in the way', async ({ page, server }) => {
